@@ -9,6 +9,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -33,6 +34,7 @@ export class SubmissionsController {
   constructor(private readonly submissionsService: SubmissionsService) {}
 
   @Roles(UserRole.student)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('assignments/:assignmentId/submissions')
   @UseInterceptors(FilesInterceptor('files', 10))
   @ApiConsumes('multipart/form-data')
@@ -54,6 +56,16 @@ export class SubmissionsController {
     @UploadedFiles() files: BufferedUpload[] = [],
   ) {
     return this.submissionsService.submit(assignmentId, user, dto, files);
+  }
+
+  @Roles(UserRole.student)
+  @Get('assignments/:assignmentId/submissions/me')
+  @ApiOperation({ summary: 'List my attempts for an accessible assignment' })
+  listMine(
+    @CurrentUser() user: JwtPayload,
+    @Param('assignmentId', ParseIntPipe) assignmentId: number,
+  ) {
+    return this.submissionsService.listMine(assignmentId, user);
   }
 
   @Roles(UserRole.teacher, UserRole.admin)

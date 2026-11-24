@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { type User, UserRole } from '@prisma/client';
+import { Prisma, type User, UserRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomUUID } from 'crypto';
 import type { StringValue } from 'ms';
@@ -38,10 +38,17 @@ export class AuthService {
   }
 
   async register(dto: RegisterDto): Promise<AuthTokens> {
-    const tenant = await this.prisma.tenant.findFirst();
-    if (!tenant) {
-      throw new ConflictException('No tenant configured. Run prisma db seed.');
+    const tenants = await this.prisma.tenant.findMany({
+      where: { isActive: true },
+      select: { id: true },
+      take: 2,
+    });
+    if (tenants.length !== 1) {
+      throw new ConflictException(
+        'Public registration requires exactly one active organization',
+      );
     }
+    const [tenant] = tenants;
 
     const existing = await this.prisma.user.findUnique({
       where: {
@@ -53,15 +60,25 @@ export class AuthService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
-    const user = await this.prisma.user.create({
-      data: {
-        tenantId: tenant.id,
-        email: dto.email,
-        fullName: dto.name?.trim() || dto.email,
-        passwordHash,
-        role: UserRole.student,
-      },
-    });
+    const user = await this.prisma.user
+      .create({
+        data: {
+          tenantId: tenant.id,
+          email: dto.email,
+          fullName: dto.name?.trim() || dto.email,
+          passwordHash,
+          role: UserRole.student,
+        },
+      })
+      .catch((error: unknown) => {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        ) {
+          throw new ConflictException('Email already registered');
+        }
+        throw error;
+      });
 
     return this.issueTokens(user);
   }
@@ -81,12 +98,14 @@ export class AuthService {
   }
 
   private async validateCredentials(dto: LoginDto): Promise<User> {
-    const user = await this.prisma.user.findFirst({
-      where: { email: dto.email, isActive: true },
+    const matches = await this.prisma.user.findMany({
+      where: { email: dto.email, isActive: true, tenant: { isActive: true } },
+      take: 2,
     });
-    if (!user) {
+    if (matches.length !== 1) {
       throw new UnauthorizedException('Invalid credentials');
     }
+    const [user] = matches;
 
     const valid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!valid) {
@@ -181,11 +200,26 @@ export class AuthService {
       return;
     }
 
-    await this.prisma.refreshToken.deleteMany({
-      where: {
-        tokenHash: this.hashRefreshToken(refreshToken),
-      },
+    const tokenHash = this.hashRefreshToken(refreshToken);
+    const storedToken = await this.prisma.refreshToken.findFirst({
+      where: { tokenHash },
+      select: { id: true, userId: true },
     });
+    if (!storedToken) return;
+
+    await this.prisma.$transaction([
+      this.prisma.refreshToken.deleteMany({
+        where: { id: storedToken.id, tokenHash },
+      }),
+      this.prisma.tenantContextSession.updateMany({
+        where: {
+          superadminId: storedToken.userId,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        data: { revokedAt: new Date() },
+      }),
+    ]);
   }
 
   private async issueTokens(user: TokenUser): Promise<AuthTokens> {
@@ -232,6 +266,14 @@ export class AuthService {
           tokenHash: this.hashRefreshToken(refreshToken),
           expiresAt: new Date(decoded.exp * 1000),
         },
+      }),
+      this.prisma.tenantContextSession.updateMany({
+        where: {
+          superadminId: user.id,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        data: { revokedAt: new Date() },
       }),
     ]);
 

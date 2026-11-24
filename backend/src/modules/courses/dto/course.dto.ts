@@ -128,7 +128,7 @@ export class CreateMaterialDto {
   @MaxLength(200)
   title!: string;
 
-  @ApiProperty({ enum: MaterialType })
+  @ApiProperty({ enum: [MaterialType.link] })
   @IsEnum(MaterialType)
   type!: MaterialType;
 
@@ -145,15 +145,6 @@ export class CreateMaterialDto {
   @MaxLength(2000)
   url?: string;
 
-  @ApiPropertyOptional({
-    description: 'Internal object path returned by file upload',
-  })
-  @Transform(trim)
-  @IsOptional()
-  @IsString()
-  @MaxLength(2000)
-  filePath?: string;
-
   @ApiPropertyOptional({ format: 'date-time' })
   @IsOptional()
   @IsDateString()
@@ -169,28 +160,37 @@ export class UpdateMaterialDto {
   @MaxLength(200)
   title?: string;
 
-  @ApiPropertyOptional({ enum: MaterialType })
-  @IsOptional()
-  @IsEnum(MaterialType)
-  type?: MaterialType;
-
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
   @IsUrl({ require_protocol: true })
   @MaxLength(2000)
   url?: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
-  @Transform(trim)
-  @IsOptional()
-  @IsString()
-  @MaxLength(2000)
-  filePath?: string | null;
-
   @ApiPropertyOptional({ format: 'date-time', nullable: true })
   @IsOptional()
   @IsDateString()
   defaultAvailableAt?: string | null;
+}
+
+export class UploadCourseMaterialDto {
+  @ApiProperty({ minLength: 2, maxLength: 200 })
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title!: string;
+
+  @ApiPropertyOptional()
+  @Type(() => Number)
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  blockId?: number;
+
+  @ApiPropertyOptional({ format: 'date-time' })
+  @IsOptional()
+  @IsDateString()
+  defaultAvailableAt?: string;
 }
 
 export type MaterialReleaseAction =

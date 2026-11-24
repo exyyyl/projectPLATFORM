@@ -8,10 +8,16 @@ import {
   Post,
   Put,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
   ApiConflictResponse,
   ApiCreatedResponse,
   ApiForbiddenResponse,
@@ -22,6 +28,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
+import { memoryStorage } from 'multer';
 import {
   CurrentUser,
   JwtPayload,
@@ -32,8 +39,10 @@ import {
   AdminUsersPageResponseDto,
   AdminUsersQueryDto,
   CreateAdminUserDto,
+  ImportAdminUsersResponseDto,
   UpdateAdminUserDto,
 } from '../users/dto';
+import type { BufferedUpload } from '../files/files.service';
 import { UsersService } from '../users/users.service';
 
 /**
@@ -74,8 +83,44 @@ export class AdminUsersController {
   }
 
   @Post('import')
-  importUsers() {
-    return { message: 'TODO: POST /admin/users/import' };
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { files: 1, fileSize: 1024 * 1024 },
+    }),
+  )
+  @ApiOperation({ summary: 'Atomically import up to 200 users from CSV' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description:
+            'UTF-8 CSV with email,fullName,role,password and optional isActive',
+        },
+      },
+    },
+  })
+  @ApiCreatedResponse({
+    description: 'Every CSV row was validated and created',
+    type: ImportAdminUsersResponseDto,
+  })
+  @ApiBadRequestResponse({
+    description: 'Invalid file, headers or rows; no users were created',
+  })
+  @ApiConflictResponse({
+    description: 'At least one email already exists; no users were created',
+  })
+  importUsers(
+    @CurrentUser() user: JwtPayload,
+    @UploadedFile() file?: BufferedUpload,
+  ) {
+    return this.usersService.importForAdmin(user.tenantId, user.role, file);
   }
 
   @Get(':id')

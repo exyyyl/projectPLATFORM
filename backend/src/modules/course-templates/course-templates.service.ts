@@ -5,18 +5,23 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { GradingType, Prisma, UserRole } from '@prisma/client';
+import { GradingType, MaterialType, Prisma, UserRole } from '@prisma/client';
 import { JwtPayload } from '../../common/decorators/current-user.decorator';
+import { hasTenantAdminAccess } from '../../common/security/tenant-access';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertSafeAllowedExtensions } from '../files/file-policy';
+import { BufferedUpload, FilesService } from '../files/files.service';
 import {
   CreateCourseRunDto,
   CreateCourseTemplateDto,
+  CreateTemplateLinkMaterialDto,
   CreateTemplateAssignmentDto,
   CreateTemplateBlockDto,
   UpdateCourseTemplateDto,
   UpdateTemplateAssignmentDto,
   UpdateTemplateBlockDto,
+  UpdateTemplateMaterialDto,
+  UploadTemplateMaterialDto,
 } from './dto';
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
@@ -25,6 +30,10 @@ const templateInclude = {
   discipline: { select: { id: true, name: true } },
   owner: { select: { id: true, fullName: true, email: true } },
   blocks: { orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }] },
+  materials: {
+    include: { block: { select: { id: true, title: true, orderIndex: true } } },
+    orderBy: { id: 'asc' },
+  },
   assignments: {
     include: { block: { select: { id: true, title: true, orderIndex: true } } },
     orderBy: { id: 'asc' },
@@ -46,21 +55,29 @@ const templateInclude = {
 
 @Injectable()
 export class CourseTemplatesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly files: FilesService,
+  ) {}
 
   findAll(user: JwtPayload) {
     const where: Prisma.CourseTemplateWhereInput =
-      user.role === UserRole.superadmin
-        ? {}
-        : user.role === UserRole.admin
-          ? { tenantId: user.tenantId }
-          : { ownerId: user.id };
+      user.role === UserRole.superadmin || user.role === UserRole.admin
+        ? { tenantId: user.tenantId }
+        : { ownerId: user.id };
     return this.prisma.courseTemplate.findMany({
       where,
       include: {
         discipline: { select: { id: true, name: true } },
         owner: { select: { id: true, fullName: true, email: true } },
-        _count: { select: { blocks: true, assignments: true, runs: true } },
+        _count: {
+          select: {
+            blocks: true,
+            materials: true,
+            assignments: true,
+            runs: true,
+          },
+        },
       },
       orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
     });
@@ -79,10 +96,7 @@ export class CourseTemplatesService {
       where: { id: dto.disciplineId },
     });
     if (!discipline) throw new NotFoundException('Discipline not found');
-    if (
-      user.role !== UserRole.superadmin &&
-      discipline.tenantId !== user.tenantId
-    ) {
+    if (discipline.tenantId !== user.tenantId) {
       throw new ForbiddenException('Discipline belongs to another tenant');
     }
 
@@ -211,6 +225,140 @@ export class CourseTemplatesService {
       });
       return block;
     });
+  }
+
+  async listMaterials(templateId: number, user: JwtPayload) {
+    await this.ensureManageableTemplate(templateId, user);
+    return this.prisma.courseTemplateMaterial.findMany({
+      where: { templateId },
+      include: {
+        block: { select: { id: true, title: true, orderIndex: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  async createLinkMaterial(
+    templateId: number,
+    user: JwtPayload,
+    dto: CreateTemplateLinkMaterialDto,
+  ) {
+    await this.ensureActiveTemplate(templateId, user);
+    if (dto.blockId) await this.ensureTemplateBlock(templateId, dto.blockId);
+    return this.prisma.$transaction(async (tx) => {
+      const material = await tx.courseTemplateMaterial.create({
+        data: {
+          templateId,
+          blockId: dto.blockId,
+          title: dto.title,
+          type: MaterialType.link,
+          url: dto.url,
+          uploadedBy: user.id,
+          availableOffsetDays: dto.availableOffsetDays,
+        },
+      });
+      await tx.courseTemplate.update({
+        where: { id: templateId },
+        data: { version: { increment: 1 } },
+      });
+      return material;
+    });
+  }
+
+  async uploadFileMaterial(
+    templateId: number,
+    user: JwtPayload,
+    dto: UploadTemplateMaterialDto,
+    file?: BufferedUpload,
+  ) {
+    const template = await this.ensureActiveTemplate(templateId, user);
+    if (!file) throw new BadRequestException('file is required');
+    if (dto.blockId) await this.ensureTemplateBlock(templateId, dto.blockId);
+    const stored = await this.files.uploadMaterialFile(file, {
+      tenantId: template.tenantId,
+      ownerKind: 'templates',
+      ownerId: templateId,
+    });
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const material = await tx.courseTemplateMaterial.create({
+          data: {
+            templateId,
+            blockId: dto.blockId,
+            title: dto.title,
+            type: MaterialType.file,
+            uploadedBy: user.id,
+            availableOffsetDays: dto.availableOffsetDays,
+            ...stored,
+          },
+        });
+        await tx.courseTemplate.update({
+          where: { id: templateId },
+          data: { version: { increment: 1 } },
+        });
+        return material;
+      });
+    } catch (error) {
+      await this.files.removeObjects([stored.filePath]);
+      throw error;
+    }
+  }
+
+  async updateMaterial(
+    templateId: number,
+    materialId: number,
+    user: JwtPayload,
+    dto: UpdateTemplateMaterialDto,
+  ) {
+    this.ensureChanges(dto, 'No material changes provided');
+    await this.ensureActiveTemplate(templateId, user);
+    const existing = await this.ensureTemplateMaterial(templateId, materialId);
+    if (dto.blockId) await this.ensureTemplateBlock(templateId, dto.blockId);
+    if (existing.type === MaterialType.file && dto.url !== undefined) {
+      throw new BadRequestException('A file material cannot contain url');
+    }
+    if (existing.type === MaterialType.link && dto.url === null) {
+      throw new BadRequestException('A link material requires url');
+    }
+    return this.prisma.$transaction(async (tx) => {
+      const material = await tx.courseTemplateMaterial.update({
+        where: { id: materialId },
+        data: {
+          title: dto.title,
+          url: dto.url,
+          blockId: dto.blockId,
+          availableOffsetDays: dto.availableOffsetDays,
+        },
+      });
+      await tx.courseTemplate.update({
+        where: { id: templateId },
+        data: { version: { increment: 1 } },
+      });
+      return material;
+    });
+  }
+
+  async removeMaterial(
+    templateId: number,
+    materialId: number,
+    user: JwtPayload,
+  ) {
+    await this.ensureActiveTemplate(templateId, user);
+    await this.ensureTemplateMaterial(templateId, materialId);
+    const material = await this.prisma.$transaction(async (tx) => {
+      const material = await tx.courseTemplateMaterial.delete({
+        where: { id: materialId },
+      });
+      await tx.courseTemplate.update({
+        where: { id: templateId },
+        data: { version: { increment: 1 } },
+      });
+      return material;
+    });
+    if (material.filePath) {
+      await this.files.scheduleCleanupIfUnreferenced(material.filePath);
+    }
+    return material;
   }
 
   async listAssignments(templateId: number, user: JwtPayload) {
@@ -368,6 +516,16 @@ export class CourseTemplatesService {
       template.tenantId,
       teacherId,
     );
+    const [discipline, runTeacher] = await Promise.all([
+      this.prisma.discipline.findUniqueOrThrow({
+        where: { id: template.disciplineId },
+        select: { name: true },
+      }),
+      this.prisma.user.findUniqueOrThrow({
+        where: { id: teacherId },
+        select: { fullName: true },
+      }),
+    ]);
 
     const existingRun = await this.prisma.course.findFirst({
       where: {
@@ -384,27 +542,37 @@ export class CourseTemplatesService {
     }
 
     const assignmentIds = [...new Set(dto.teachingAssignmentIds ?? [])];
-    const [templateBlocks, templateAssignments, teachingAssignments] =
-      await Promise.all([
-        this.prisma.courseTemplateBlock.findMany({
-          where: { templateId },
-          orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }],
-        }),
-        this.prisma.courseTemplateAssignment.findMany({
-          where: { templateId },
-          orderBy: { id: 'asc' },
-        }),
-        assignmentIds.length
-          ? this.prisma.teachingAssignment.findMany({
-              where: {
-                id: { in: assignmentIds },
-                disciplineId: template.disciplineId,
-                teacherId,
-                group: { tenantId: template.tenantId },
-              },
-            })
-          : Promise.resolve([]),
-      ]);
+    const [
+      templateBlocks,
+      templateMaterials,
+      templateAssignments,
+      teachingAssignments,
+    ] = await Promise.all([
+      this.prisma.courseTemplateBlock.findMany({
+        where: { templateId },
+        orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.courseTemplateMaterial.findMany({
+        where: { templateId },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.courseTemplateAssignment.findMany({
+        where: { templateId },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.teachingAssignment.findMany({
+        where: {
+          id: { in: assignmentIds },
+          disciplineId: template.disciplineId,
+          teacherId,
+          group: { tenantId: template.tenantId },
+        },
+        include: {
+          group: { select: { name: true } },
+          teacher: { select: { fullName: true } },
+        },
+      }),
+    ]);
     if (
       teachingAssignments.length !== assignmentIds.length ||
       teachingAssignments.some(
@@ -419,9 +587,12 @@ export class CourseTemplatesService {
     }
     if (
       !startsAt &&
-      templateAssignments.some(
+      (templateAssignments.some(
         ({ deadlineOffsetDays }) => deadlineOffsetDays !== null,
-      )
+      ) ||
+        templateMaterials.some(
+          ({ availableOffsetDays }) => availableOffsetDays !== null,
+        ))
     ) {
       throw new BadRequestException(
         'startsAt is required when the template contains relative deadlines',
@@ -441,6 +612,8 @@ export class CourseTemplatesService {
           semester: dto.semester,
           startsAt,
           endsAt,
+          disciplineNameSnapshot: discipline.name,
+          teacherNameSnapshot: runTeacher.fullName,
         },
       });
       const blockMap = new Map<number, number>();
@@ -483,12 +656,56 @@ export class CourseTemplatesService {
           })),
         });
       }
+      if (templateMaterials.length) {
+        await tx.material.createMany({
+          data: templateMaterials.map((material) => ({
+            courseId: createdRun.id,
+            blockId: material.blockId
+              ? (blockMap.get(material.blockId) ?? null)
+              : null,
+            title: material.title,
+            type: material.type,
+            url: material.url,
+            filePath: material.filePath,
+            originalName: material.originalName,
+            mimeType: material.mimeType,
+            sizeBytes: material.sizeBytes,
+            checksumSha256: material.checksumSha256,
+            uploadedBy: material.uploadedBy,
+            defaultAvailableAt:
+              startsAt && material.availableOffsetDays !== null
+                ? new Date(
+                    startsAt.getTime() +
+                      material.availableOffsetDays * DAY_IN_MS,
+                  )
+                : null,
+          })),
+        });
+      }
       if (assignmentIds.length) {
         await tx.courseGroup.createMany({
-          data: assignmentIds.map((teachingAssignmentId) => ({
+          data: teachingAssignments.map((assignment) => ({
             courseId: createdRun.id,
-            teachingAssignmentId,
+            teachingAssignmentId: assignment.id,
+            groupNameSnapshot: assignment.group.name,
+            teacherNameSnapshot: assignment.teacher.fullName,
           })),
+        });
+      }
+      if (assignmentIds.length && templateMaterials.length) {
+        const [createdMaterials, createdCourseGroups] = await Promise.all([
+          tx.material.findMany({ where: { courseId: createdRun.id } }),
+          tx.courseGroup.findMany({ where: { courseId: createdRun.id } }),
+        ]);
+        await tx.materialRelease.createMany({
+          data: createdMaterials.flatMap((material) =>
+            createdCourseGroups.map((courseGroup) => ({
+              materialId: material.id,
+              courseGroupId: courseGroup.id,
+              status: material.defaultAvailableAt ? 'scheduled' : 'draft',
+              scheduledAt: material.defaultAvailableAt,
+            })),
+          ),
         });
       }
       return createdRun;
@@ -502,6 +719,7 @@ export class CourseTemplatesService {
         teacher: { select: { id: true, fullName: true, email: true } },
         blocks: { orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }] },
         assignments: { orderBy: { id: 'asc' } },
+        materials: { include: { releases: true }, orderBy: { id: 'asc' } },
         courseGroups: {
           include: {
             teachingAssignment: { include: { group: true } },
@@ -612,6 +830,14 @@ export class CourseTemplatesService {
     return block;
   }
 
+  private async ensureTemplateMaterial(templateId: number, materialId: number) {
+    const material = await this.prisma.courseTemplateMaterial.findFirst({
+      where: { id: materialId, templateId },
+    });
+    if (!material) throw new NotFoundException('Template material not found');
+    return material;
+  }
+
   private async ensureActiveTemplate(templateId: number, user: JwtPayload) {
     const template = await this.ensureManageableTemplate(templateId, user);
     if (!template.isActive) {
@@ -626,8 +852,7 @@ export class CourseTemplatesService {
     });
     if (!template) throw new NotFoundException('Course template not found');
     const allowed =
-      user.role === UserRole.superadmin ||
-      (user.role === UserRole.admin && template.tenantId === user.tenantId) ||
+      hasTenantAdminAccess(user, template.tenantId) ||
       (user.role === UserRole.teacher && template.ownerId === user.id);
     if (!allowed) {
       throw new ForbiddenException('You cannot manage this course template');

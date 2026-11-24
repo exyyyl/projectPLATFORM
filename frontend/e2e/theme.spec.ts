@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 test.describe('Theme Toggle', () => {
   test('switches between light and dark modes', async ({ page }) => {

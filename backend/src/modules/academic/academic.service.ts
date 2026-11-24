@@ -16,7 +16,9 @@ export class AcademicService {
       case UserRole.admin:
         return this.getAdminOverview(user.tenantId);
       case UserRole.superadmin:
-        return this.getSuperadminOverview();
+        return user.tenantContextId
+          ? this.getSuperadminTenantOverview(user.tenantId)
+          : this.getSuperadminOverview();
     }
   }
 
@@ -166,6 +168,23 @@ export class AcademicService {
         ...tenant,
         counts: _count,
       })),
+    };
+  }
+
+  private async getSuperadminTenantOverview(tenantId: number) {
+    const [tenant, overview] = await Promise.all([
+      this.prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { id: true, name: true, domain: true, isActive: true },
+      }),
+      this.getAdminOverview(tenantId),
+    ]);
+    if (!tenant) return this.getSuperadminOverview();
+    return {
+      role: UserRole.superadmin,
+      mode: 'tenant',
+      tenant,
+      summary: overview.summary,
     };
   }
 }

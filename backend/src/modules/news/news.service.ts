@@ -74,6 +74,7 @@ export class NewsService {
     createdBy: number,
     dto: CreateNewsDto,
   ) {
+    this.assertSafeMarkdown(dto.bodyMarkdown);
     const news = await this.prisma.news.create({
       data: {
         tenantId,
@@ -91,6 +92,9 @@ export class NewsService {
   async updateForAdmin(id: number, tenantId: number, dto: UpdateNewsDto) {
     if (Object.values(dto).every((value) => value === undefined)) {
       throw new BadRequestException('No news changes provided');
+    }
+    if (dto.bodyMarkdown !== undefined) {
+      this.assertSafeMarkdown(dto.bodyMarkdown);
     }
     await this.findTenantNews(id, tenantId);
     const news = await this.prisma.news.update({
@@ -221,6 +225,17 @@ export class NewsService {
     return plainText.length > 240
       ? `${plainText.slice(0, 237).trimEnd()}...`
       : plainText;
+  }
+
+  private assertSafeMarkdown(markdown: string) {
+    if (/<\/?[a-z][a-z0-9-]*(?:\s[^>]*)?>/i.test(markdown)) {
+      throw new BadRequestException('Raw HTML is forbidden in news Markdown');
+    }
+    if (/\]\(\s*(?:javascript|vbscript|data):/i.test(markdown)) {
+      throw new BadRequestException(
+        'Dangerous URL schemes are forbidden in news Markdown',
+      );
+    }
   }
 
   private toNewsTargetRole(role: UserRole): NewsTargetRole {

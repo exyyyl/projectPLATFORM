@@ -7,12 +7,18 @@ import {
   ParseIntPipe,
   Post,
   Put,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiConflictResponse,
   ApiForbiddenResponse,
+  ApiBody,
+  ApiConsumes,
   ApiNotFoundResponse,
   ApiOperation,
   ApiTags,
@@ -23,15 +29,19 @@ import {
   JwtPayload,
 } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { BufferedUpload } from '../files/files.service';
 import { CourseTemplatesService } from './course-templates.service';
 import {
   CreateCourseRunDto,
+  CreateTemplateLinkMaterialDto,
   CreateCourseTemplateDto,
   CreateTemplateAssignmentDto,
   CreateTemplateBlockDto,
   UpdateCourseTemplateDto,
   UpdateTemplateAssignmentDto,
   UpdateTemplateBlockDto,
+  UpdateTemplateMaterialDto,
+  UploadTemplateMaterialDto,
 } from './dto';
 
 @ApiTags('course templates')
@@ -135,6 +145,67 @@ export class CourseTemplatesController {
     @Param('blockId', ParseIntPipe) blockId: number,
   ) {
     return this.service.removeBlock(id, blockId, user);
+  }
+
+  @Get(':id/materials')
+  listMaterials(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.listMaterials(id, user);
+  }
+
+  @Post(':id/materials/links')
+  createLinkMaterial(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateTemplateLinkMaterialDto,
+  ) {
+    return this.service.createLinkMaterial(id, user, dto);
+  }
+
+  @Post(':id/materials/files')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        blockId: { type: 'integer' },
+        availableOffsetDays: { type: 'integer', minimum: 0, maximum: 3660 },
+        file: { type: 'string', format: 'binary' },
+      },
+      required: ['title', 'file'],
+    },
+  })
+  uploadFileMaterial(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UploadTemplateMaterialDto,
+    @UploadedFile() file?: BufferedUpload,
+  ) {
+    return this.service.uploadFileMaterial(id, user, dto, file);
+  }
+
+  @Put(':id/materials/:materialId')
+  updateMaterial(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('materialId', ParseIntPipe) materialId: number,
+    @Body() dto: UpdateTemplateMaterialDto,
+  ) {
+    return this.service.updateMaterial(id, materialId, user, dto);
+  }
+
+  @Delete(':id/materials/:materialId')
+  removeMaterial(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('materialId', ParseIntPipe) materialId: number,
+  ) {
+    return this.service.removeMaterial(id, materialId, user);
   }
 
   @Get(':id/assignments')

@@ -9,11 +9,17 @@ import {
   ParseIntPipe,
   Post,
   Put,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiForbiddenResponse,
+  ApiBody,
+  ApiConsumes,
   ApiNotFoundResponse,
   ApiOperation,
   ApiTags,
@@ -24,6 +30,7 @@ import {
   JwtPayload,
 } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { BufferedUpload } from '../files/files.service';
 import { CoursesService } from './courses.service';
 import {
   AssignCourseGroupsDto,
@@ -34,6 +41,7 @@ import {
   UpdateCourseDto,
   UpdateCourseBlockDto,
   UpdateMaterialDto,
+  UploadCourseMaterialDto,
 } from './dto';
 
 @ApiTags('courses')
@@ -180,6 +188,15 @@ export class CoursesController {
     return this.coursesService.getGroupProgress(id, courseGroupId, user);
   }
 
+  @Roles(UserRole.student)
+  @Get(':id/progress')
+  getMyProgress(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.coursesService.getMyProgress(id, user);
+  }
+
   @Roles(UserRole.teacher, UserRole.admin)
   @Post(':id/materials')
   createMaterial(
@@ -191,6 +208,32 @@ export class CoursesController {
   }
 
   @Roles(UserRole.teacher, UserRole.admin)
+  @Post(':id/materials/files')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        blockId: { type: 'integer' },
+        defaultAvailableAt: { type: 'string', format: 'date-time' },
+        file: { type: 'string', format: 'binary' },
+      },
+      required: ['title', 'file'],
+    },
+  })
+  uploadMaterial(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UploadCourseMaterialDto,
+    @UploadedFile() file?: BufferedUpload,
+  ) {
+    return this.coursesService.uploadMaterial(id, user, dto, file);
+  }
+
+  @Roles(UserRole.teacher, UserRole.admin)
   @Put(':id/materials/:materialId')
   updateMaterial(
     @CurrentUser() user: JwtPayload,
@@ -199,6 +242,16 @@ export class CoursesController {
     @Body() dto: UpdateMaterialDto,
   ) {
     return this.coursesService.updateMaterial(id, materialId, user, dto);
+  }
+
+  @Roles(UserRole.teacher, UserRole.admin)
+  @Delete(':id/materials/:materialId')
+  removeMaterial(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('materialId', ParseIntPipe) materialId: number,
+  ) {
+    return this.coursesService.removeMaterial(id, materialId, user);
   }
 
   @Roles(UserRole.teacher, UserRole.admin)

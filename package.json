@@ -1,6 +1,9 @@
 {
   "name": "projectplatform",
   "private": true,
+  "engines": {
+    "node": ">=22 <23"
+  },
   "scripts": {
     "setup": "npm install && npm install --prefix backend && npm install --prefix frontend",
     "dev": "concurrently -n db,back,front -c blue,green,magenta \"npm run docker:up\" \"npm run dev:backend\" \"npm run dev:frontend\"",

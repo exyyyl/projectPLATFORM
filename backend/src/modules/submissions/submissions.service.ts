@@ -13,7 +13,9 @@ import {
   UserRole,
 } from '@prisma/client';
 import { JwtPayload } from '../../common/decorators/current-user.decorator';
+import { hasTenantAdminAccess } from '../../common/security/tenant-access';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AssignmentsService } from '../assignments/assignments.service';
 import {
   BufferedUpload,
   FilesService,
@@ -39,6 +41,7 @@ export class SubmissionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly filesService: FilesService,
+    private readonly assignmentsService: AssignmentsService,
   ) {}
 
   async submit(
@@ -174,6 +177,18 @@ export class SubmissionsService {
     }
   }
 
+  async listMine(assignmentId: number, user: JwtPayload) {
+    if (user.role !== UserRole.student) {
+      throw new ForbiddenException('Student role is required');
+    }
+    await this.assignmentsService.findOne(assignmentId, user);
+    return this.prisma.submission.findMany({
+      where: { assignmentId, studentId: user.id },
+      include: submissionInclude,
+      orderBy: { attemptNumber: 'desc' },
+    });
+  }
+
   async listByAssignment(assignmentId: number, user: JwtPayload) {
     const assignment = await this.ensureManageableAssignment(
       assignmentId,
@@ -196,9 +211,7 @@ export class SubmissionsService {
     });
     if (!assignment) throw new NotFoundException('Assignment not found');
     const allowed =
-      user.role === UserRole.superadmin ||
-      (user.role === UserRole.admin &&
-        assignment.course.discipline.tenantId === user.tenantId) ||
+      hasTenantAdminAccess(user, assignment.course.discipline.tenantId) ||
       (user.role === UserRole.teacher &&
         assignment.course.teacherId === user.id);
     if (!allowed) {

@@ -2,6 +2,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import {
   CourseStatus,
   GradeResult,
+  MaterialType,
   MaterialReleaseStatus,
   NewsStatus,
   Prisma,
@@ -422,6 +423,37 @@ async function seedDatabase(prisma: PrismaClient): Promise<void> {
         }),
       ]);
 
+      await tx.courseTemplateMaterial.createMany({
+        data: [
+          {
+            templateId: algorithmsTemplate.id,
+            blockId: algorithmsTemplateTheoryBlock.id,
+            title: 'Визуализатор алгоритмов',
+            type: MaterialType.link,
+            url: 'https://visualgo.net/',
+            uploadedBy: users.teacher.id,
+            availableOffsetDays: 0,
+          },
+          {
+            templateId: databasesTemplate.id,
+            blockId: databasesTemplatePracticeBlock.id,
+            title: 'PostgreSQL documentation',
+            type: MaterialType.link,
+            url: 'https://www.postgresql.org/docs/',
+            uploadedBy: users.secondTeacher.id,
+            availableOffsetDays: 7,
+          },
+          {
+            templateId: webDevelopmentTemplate.id,
+            blockId: webTemplateTheoryBlock.id,
+            title: 'Справочник MDN',
+            type: MaterialType.link,
+            url: 'https://developer.mozilla.org/',
+            uploadedBy: users.teacher.id,
+          },
+        ],
+      });
+
       await tx.material.createMany({
         data: [
           {
@@ -549,8 +581,6 @@ async function seedDatabase(prisma: PrismaClient): Promise<void> {
         ].map(({ status: _status, ...assignment }) => assignment),
       });
 
-      void algorithmsTemplateTheoryBlock;
-
       const [
         algorithmsSubmission,
         passedDatabaseSubmission,
@@ -644,6 +674,20 @@ async function seedDatabase(prisma: PrismaClient): Promise<void> {
             gradedAt: daysFromNow(-1),
           },
         ],
+      });
+
+      const seededGrades = await tx.grade.findMany();
+      await tx.gradeRevision.createMany({
+        data: seededGrades.map((grade) => ({
+          gradeId: grade.id,
+          submissionId: grade.submissionId,
+          revision: grade.currentRevision,
+          graderId: grade.graderId,
+          result: grade.result,
+          score: grade.score,
+          comment: grade.comment,
+          createdAt: grade.gradedAt,
+        })),
       });
 
       const chatMessages = await Promise.all([
@@ -758,6 +802,7 @@ async function seedDatabase(prisma: PrismaClient): Promise<void> {
       await tx.auditLog.createMany({
         data: [
           {
+            tenantId: tenant.id,
             userId: users.admin.id,
             action: 'seed.create',
             entity: 'Tenant',
@@ -765,6 +810,7 @@ async function seedDatabase(prisma: PrismaClient): Promise<void> {
             ip: '127.0.0.1',
           },
           {
+            tenantId: tenant.id,
             userId: users.teacher.id,
             action: 'assignment.publish',
             entity: 'Assignment',
@@ -772,6 +818,7 @@ async function seedDatabase(prisma: PrismaClient): Promise<void> {
             ip: '127.0.0.1',
           },
           {
+            tenantId: tenant.id,
             userId: users.secondTeacher.id,
             action: 'grade.create',
             entity: 'Submission',
@@ -803,6 +850,7 @@ async function getTableCounts(
     teaching_assignments: await prisma.teachingAssignment.count(),
     course_templates: await prisma.courseTemplate.count(),
     course_template_blocks: await prisma.courseTemplateBlock.count(),
+    course_template_materials: await prisma.courseTemplateMaterial.count(),
     course_template_assignments:
       await prisma.courseTemplateAssignment.count(),
     courses: await prisma.course.count(),
@@ -814,6 +862,7 @@ async function getTableCounts(
     submissions: await prisma.submission.count(),
     submission_files: await prisma.submissionFile.count(),
     grades: await prisma.grade.count(),
+    grade_revisions: await prisma.gradeRevision.count(),
     chat_messages: await prisma.chatMessage.count(),
     notifications: await prisma.notification.count(),
     news: await prisma.news.count(),
@@ -823,6 +872,11 @@ async function getTableCounts(
 }
 
 async function main(): Promise<void> {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Demo seed is disabled in production. Use migrations and explicit administration commands.',
+    );
+  }
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error('DATABASE_URL is not set');

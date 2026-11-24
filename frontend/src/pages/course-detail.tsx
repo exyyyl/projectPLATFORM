@@ -1,187 +1,98 @@
-import {
-  ArrowLeft,
-  BookOpen,
-  FileText,
-  GraduationCap,
-  Mail,
-  Presentation,
-} from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { ArrowLeft, Download, ExternalLink } from 'lucide-react'
+import { Link, useParams } from 'react-router-dom'
 
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  type CourseResource,
-  type CourseResourceType,
-  findCourseById,
-} from "@/lib/courses-data";
-import { cn } from "@/lib/utils";
-
-const resourceTypeMeta: Record<
-  CourseResourceType,
-  {
-    label: string;
-    icon: typeof BookOpen;
-  }
-> = {
-  lecture: { label: "Лекция", icon: GraduationCap },
-  pdf: { label: "PDF", icon: FileText },
-  text: { label: "Текст", icon: FileText },
-  presentation: { label: "Презентация", icon: Presentation },
-  test: { label: "Тест", icon: BookOpen },
-};
-
-function CourseResourceItem({
-  courseId,
-  resource,
-}: {
-  courseId: string;
-  resource: CourseResource;
-}) {
-  const meta = resourceTypeMeta[resource.type];
-  const Icon = meta.icon;
-
-  return (
-    <Link
-      to={`/courses/${courseId}/resources/${resource.id}`}
-      className="flex items-start gap-3 rounded-xl border bg-card p-4 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-    >
-      <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted">
-        <Icon className="size-5 text-primary" />
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="font-semibold">{resource.title}</h2>
-          <Badge variant="outline">{meta.label}</Badge>
-        </div>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {resource.description}
-        </p>
-        <p className="mt-2 text-xs text-muted-foreground">
-          {resource.duration}
-        </p>
-      </div>
-    </Link>
-  );
-}
+import { Button } from '@/components/ui/button'
+import { apiFetch, apiMessage } from '@/lib/api'
+import { assignmentPath, formatDate, progressQuery, type CourseDetail, type Material } from '@/lib/workspace'
+import { useSession } from '@/providers/session-context'
 
 export default function CourseDetailPage() {
-  const { courseId } = useParams();
-  const course = findCourseById(courseId);
+  const id = Number(useParams().courseId)
+  const validId = Number.isSafeInteger(id) && id > 0
+  const { user } = useSession()
+  const course = useQuery({
+    queryKey: ['course', id],
+    queryFn: ({ signal }) => apiFetch<CourseDetail>(`/courses/${id}`, { signal }),
+    enabled: validId,
+  })
+  const progress = useQuery({ ...progressQuery(id), enabled: validId && user?.role === 'student' })
 
-  if (!course) {
-    return (
-      <section className="space-y-4" aria-labelledby="course-not-found-title">
-        <Button asChild variant="outline">
-          <Link to="/courses">
-            <ArrowLeft />
-            К курсам
-          </Link>
-        </Button>
-        <Card>
-          <CardHeader>
-            <CardTitle id="course-not-found-title">Курс не найден</CardTitle>
-            <CardDescription>
-              Возможно, курс был удален или ссылка устарела.
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      </section>
-    );
-  }
+  if (!validId) return <p role="alert">Курс не найден.</p>
+  if (course.isPending) return <p role="status">Загружаем курс…</p>
+  if (course.isError) return (
+    <div className="workspace-card space-y-3">
+      <p role="alert">{apiMessage(course.error, 'Не удалось загрузить курс.')}</p>
+      <Button variant="outline" onClick={() => void course.refetch()}>Повторить</Button>
+    </div>
+  )
+
+  const { title, teacher, description, assignments, materials } = course.data
+  return (
+    <section className="space-y-6">
+      <Link to="/courses" className="flex w-fit items-center gap-2 text-sm workspace-muted hover:underline">
+        <ArrowLeft size={16} aria-hidden="true" /> Курсы
+      </Link>
+      <div className="space-y-2">
+        <p className="workspace-muted text-sm">{teacher.fullName}</p>
+        <h1 className="workspace-title">{title}</h1>
+        {description ? <p className="workspace-muted">{description}</p> : null}
+      </div>
+      {progress.data ? (
+        <div className="workspace-card space-y-2">
+          <p className="font-medium">Выполнено {progress.data.completedAssignments} из {progress.data.totalAssignments}</p>
+          <progress className="workspace-progress" max={100} value={progress.data.progressPercent} aria-label="Прогресс по курсу" />
+        </div>
+      ) : null}
+      <div className="workspace-dashboard">
+        <section className="workspace-card space-y-3">
+          <h2 className="text-lg font-semibold">Задания</h2>
+          {assignments.length ? (
+            <ul className="divide-y divide-[var(--workspace-edge)]">
+              {assignments.map((assignment) => (
+                <li key={assignment.id} className="py-3">
+                  <Link className="font-medium hover:underline" to={assignmentPath(id, assignment.id)}>{assignment.title}</Link>
+                  <p className="workspace-muted text-sm">
+                    {assignment.status === 'closed' ? 'Закрыто' : assignment.deadline ? `Сдать до ${formatDate(assignment.deadline, true)}` : 'Без срока'}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="workspace-muted text-sm">Пока нет заданий.</p>}
+        </section>
+        <section className="workspace-card space-y-3">
+          <h2 className="text-lg font-semibold">Материалы</h2>
+          {materials.length ? (
+            <ul className="divide-y divide-[var(--workspace-edge)]">
+              {materials.map((material) => <MaterialItem key={material.id} material={material} />)}
+            </ul>
+          ) : <p className="workspace-muted text-sm">Пока нет материалов.</p>}
+        </section>
+      </div>
+    </section>
+  )
+}
+
+function MaterialItem({ material }: { material: Material }) {
+  const href = material.url && /^https?:\/\//i.test(material.url) ? material.url : null
+  const download = useMutation({
+    mutationFn: () => apiFetch<{ url: string }>(`/files/materials/${material.id}/download`),
+    onSuccess: ({ url }) => window.location.assign(url),
+  })
 
   return (
-    <section className="space-y-6" aria-labelledby="course-title">
-      <Button asChild variant="outline">
-        <Link to="/courses">
-          <ArrowLeft />
-          К курсам
-        </Link>
-      </Button>
-
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle id="course-title" className="text-2xl">
-              {course.title}
-            </CardTitle>
-            <CardDescription>{course.description}</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">Прогресс</span>
-                <span className="font-medium">{course.progress}%</span>
-              </div>
-              <div className="h-2 rounded-full bg-muted">
-                <div
-                  className={cn(
-                    "h-full rounded-full bg-primary",
-                    course.progressClassName,
-                  )}
-                />
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
-              <span className="inline-flex items-center gap-2">
-                <BookOpen className="size-4 text-primary" />
-                {course.lessons} занятий
-              </span>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Преподаватель</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex items-center gap-3">
-              <Avatar size="lg">
-                <AvatarFallback>{course.teacher.initials}</AvatarFallback>
-              </Avatar>
-              <div>
-                <div className="flex items-center gap-2 font-semibold">
-                  {course.teacher.name}
-                </div>
-                <div className="text-sm text-muted-foreground">
-                  {course.teacher.role}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Mail className="size-4 text-primary" />
-              {course.teacher.email}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Материалы дисциплины</CardTitle>
-          <CardDescription>
-            Открывайте лекции, тесты, PDF и презентации прямо в сервисе
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-3">
-          {course.resources.map((resource) => (
-            <CourseResourceItem
-              key={resource.id}
-              courseId={course.id}
-              resource={resource}
-            />
-          ))}
-        </CardContent>
-      </Card>
-    </section>
-  );
+    <li className="space-y-1 py-3">
+      <p className="font-medium">{material.title}</p>
+      {material.type === 'file' ? (
+        <Button type="button" size="sm" variant="outline" onClick={() => download.mutate()} disabled={download.isPending} aria-label={`Скачать «${material.title}»`}>
+          <Download aria-hidden="true" /> Скачать
+        </Button>
+      ) : href ? (
+        <a className="flex w-fit items-center gap-2 text-sm text-[var(--workspace-blue)] hover:underline" href={href} target="_blank" rel="noreferrer">
+          Открыть ссылку <ExternalLink size={14} aria-hidden="true" />
+        </a>
+      ) : <p className="workspace-muted text-sm">Ссылка недоступна.</p>}
+      {download.isError ? <p role="alert" className="text-sm text-destructive">{apiMessage(download.error, 'Не удалось скачать материал.')}</p> : null}
+    </li>
+  )
 }

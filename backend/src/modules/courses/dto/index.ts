@@ -7,5 +7,6 @@ export {
   UpdateCourseDto,
   UpdateCourseBlockDto,
   UpdateMaterialDto,
+  UploadCourseMaterialDto,
   type MaterialReleaseAction,
 } from './course.dto';

@@ -124,8 +124,8 @@ export const seedCatalog = {
   materials: {
     algorithmsLecture: {
       title: 'Лекция: оценка сложности',
-      type: MaterialType.file,
-      filePath: 'seed/materials/algorithms/complexity.pdf',
+      type: MaterialType.link,
+      url: 'https://example.com/materials/algorithms/complexity',
     },
     algorithmsReference: {
       title: 'Визуализатор алгоритмов',
@@ -134,8 +134,8 @@ export const seedCatalog = {
     },
     databaseCheatSheet: {
       title: 'Шпаргалка по SQL',
-      type: MaterialType.file,
-      filePath: 'seed/materials/databases/sql-cheat-sheet.pdf',
+      type: MaterialType.link,
+      url: 'https://example.com/materials/databases/sql-cheat-sheet',
     },
     webReference: {
       title: 'Справочник MDN',

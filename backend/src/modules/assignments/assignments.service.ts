@@ -13,6 +13,7 @@ import {
   UserRole,
 } from '@prisma/client';
 import { JwtPayload } from '../../common/decorators/current-user.decorator';
+import { hasTenantAdminAccess } from '../../common/security/tenant-access';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertSafeAllowedExtensions } from '../files/file-policy';
 import { CreateAssignmentDto, UpdateAssignmentDto } from './dto';
@@ -304,22 +305,20 @@ export class AssignmentsService {
   private async ensureAccessibleCourse(courseId: number, user: JwtPayload) {
     const where: Prisma.CourseWhereInput = {
       id: courseId,
-      ...(user.role === UserRole.superadmin
-        ? {}
-        : user.role === UserRole.admin
-          ? { discipline: { tenantId: user.tenantId } }
-          : user.role === UserRole.teacher
-            ? { teacherId: user.id }
-            : {
-                status: CourseStatus.published,
-                courseGroups: {
-                  some: {
-                    teachingAssignment: {
-                      group: { userGroups: { some: { userId: user.id } } },
-                    },
+      ...(user.role === UserRole.superadmin || user.role === UserRole.admin
+        ? { discipline: { tenantId: user.tenantId } }
+        : user.role === UserRole.teacher
+          ? { teacherId: user.id }
+          : {
+              status: CourseStatus.published,
+              courseGroups: {
+                some: {
+                  teachingAssignment: {
+                    group: { userGroups: { some: { userId: user.id } } },
                   },
                 },
-              }),
+              },
+            }),
     };
     const course = await this.prisma.course.findFirst({ where });
     if (!course) throw new NotFoundException('Course not found');
@@ -333,9 +332,7 @@ export class AssignmentsService {
     });
     if (!course) throw new NotFoundException('Course not found');
     const allowed =
-      user.role === UserRole.superadmin ||
-      (user.role === UserRole.admin &&
-        course.discipline.tenantId === user.tenantId) ||
+      hasTenantAdminAccess(user, course.discipline.tenantId) ||
       (user.role === UserRole.teacher && course.teacherId === user.id);
     if (!allowed) throw new ForbiddenException('You cannot manage this course');
     return course;

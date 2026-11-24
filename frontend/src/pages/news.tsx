@@ -1,51 +1,45 @@
-import { useState } from "react";
-import type { NewsRole } from "@/types/news";
-import { newsItems } from "@/lib/news-data";
-import { NewsCard } from "@/components/shared/news-card";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
 
+import { Button } from '@/components/ui/button'
+import { apiFetch, apiMessage } from '@/lib/api'
+import { formatDate, type NewsItem } from '@/lib/workspace'
 
 export default function NewsPage() {
-  const systemNews = newsItems.filter((n) => n.type === "system");
-  const generalNews = newsItems.filter((n) => n.type === "general");
-  const [selectedRole, setSelectedRole] = useState<NewsRole>("all");
-  const filteredGeneral = generalNews.filter(
-    (n) => n.role === selectedRole || n.role === "all",
-  );
+  const [page, setPage] = useState(1)
+  const news = useQuery({
+    queryKey: ['news', page],
+    queryFn: ({ signal }) => apiFetch<{ items: NewsItem[]; pagination: { totalPages: number } }>(`/news?page=${page}`, { signal }),
+  })
 
   return (
-    <main className="mx-auto max-w-6xl space-y-8">
-      {systemNews.length > 0 && (
-        <section className="space-y-4">
-          <h2 className="text-lg font-semibold">Системные уведомления</h2>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {systemNews.map((news) => (
-              <NewsCard key={news.id} news={news} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">Новости</h2>
-        <Tabs
-          value={selectedRole}
-          onValueChange={(v) => setSelectedRole(v as NewsRole)}
-        >
-          <TabsList>
-            <TabsTrigger value="all">Все</TabsTrigger>
-            <TabsTrigger value="student">Студентам</TabsTrigger>
-            <TabsTrigger value="teacher">Преподавателям</TabsTrigger>
-          </TabsList>
-          <TabsContent value={selectedRole}>
-            <div className="space-y-4 mt-4">
-              {filteredGeneral.map((news) => (
-                <NewsCard key={news.id} news={news} />
-              ))}
-            </div>
-          </TabsContent>
-        </Tabs>
-      </section>
-    </main>
-  );
+    <section className="space-y-5">
+      <h1 className="workspace-title">Новости</h1>
+      {news.isPending ? <p role="status">Загружаем новости…</p> : null}
+      {news.isError ? (
+        <div className="workspace-card space-y-3">
+          <p role="alert">{apiMessage(news.error, 'Не удалось загрузить новости.')}</p>
+          <Button variant="outline" onClick={() => void news.refetch()}>Повторить</Button>
+        </div>
+      ) : null}
+      {news.data?.items.length === 0 ? <p className="workspace-card workspace-muted">Новости пока не опубликованы.</p> : null}
+      <div className="grid gap-4">
+        {news.data?.items.map((item) => (
+          <article className="workspace-card space-y-2" key={item.id}>
+            <time dateTime={item.publishedAt} className="workspace-muted text-sm">{formatDate(item.publishedAt)}</time>
+            <h2 className="text-xl font-semibold"><Link className="hover:underline" to={`/news/${item.id}`}>{item.title}</Link></h2>
+            {item.excerpt ? <p>{item.excerpt}</p> : null}
+          </article>
+        ))}
+      </div>
+      {news.data && news.data.pagination.totalPages > 1 ? (
+        <div className="flex items-center gap-3">
+          <Button variant="outline" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Назад</Button>
+          <span className="text-sm">{page} из {news.data.pagination.totalPages}</span>
+          <Button variant="outline" disabled={page >= news.data.pagination.totalPages} onClick={() => setPage((value) => value + 1)}>Далее</Button>
+        </div>
+      ) : null}
+    </section>
+  )
 }

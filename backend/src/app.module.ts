@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { AuthModule } from './auth/auth.module';
 import { CommonModule } from './common/common.module';
 import { AppController } from './app.controller';
@@ -11,27 +11,38 @@ import {
   AcademicModule,
   AdminModule,
   AssignmentsModule,
+  AuditModule,
   ChatModule,
   CoursesModule,
   CourseTemplatesModule,
   FilesModule,
   GradesModule,
-  MaterialsModule,
   NewsModule,
   NotificationsModule,
   SubmissionsModule,
+  SuperadminModule,
   UsersModule,
+  WorkersModule,
 } from './modules';
 import { PrismaModule } from './prisma/prisma.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
+import { PlatformThrottlerGuard } from './common/guards/platform-throttler.guard';
+import { validateEnvironment } from './common/config/environment.config';
+import { RedisRateLimitModule } from './common/redis/redis-rate-limit.module';
+import { RedisRateLimitStorage } from './common/redis/redis-rate-limit.storage';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
+    ConfigModule.forRoot({ isGlobal: true, validate: validateEnvironment }),
     CommonModule,
-    ThrottlerModule.forRoot({
-      throttlers: [{ ttl: 60_000, limit: 100 }],
+    ThrottlerModule.forRootAsync({
+      imports: [RedisRateLimitModule],
+      inject: [RedisRateLimitStorage],
+      useFactory: (storage: RedisRateLimitStorage) => ({
+        throttlers: [{ ttl: 60_000, limit: 100 }],
+        ...(storage.enabled ? { storage } : {}),
+      }),
     }),
     PrismaModule,
     AuthModule,
@@ -42,20 +53,22 @@ import { RolesGuard } from './common/guards/roles.guard';
     CoursesModule,
     CourseTemplatesModule,
     AssignmentsModule,
+    AuditModule,
     SubmissionsModule,
+    SuperadminModule,
     GradesModule,
     ChatModule,
     NotificationsModule,
     FilesModule,
-    MaterialsModule,
     NewsModule,
+    WorkersModule,
   ],
   controllers: [AppController],
   providers: [
     AppService,
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      useClass: PlatformThrottlerGuard,
     },
     {
       provide: APP_GUARD,

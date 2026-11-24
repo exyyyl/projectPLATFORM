@@ -20,4 +20,26 @@ export class FilesController {
   ) {
     return this.filesService.getSubmissionDownload(id, user);
   }
+
+  @Get('materials/:id/download')
+  @ApiOperation({
+    summary: 'Create an authorized course-material download URL',
+  })
+  downloadMaterial(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.filesService.getMaterialDownload(id, user);
+  }
+
+  @Get('template-materials/:id/download')
+  @ApiOperation({
+    summary: 'Create an authorized template-material download URL',
+  })
+  downloadTemplateMaterial(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.filesService.getTemplateMaterialDownload(id, user);
+  }
 }

@@ -6,6 +6,8 @@ export interface JwtPayload {
   email: string;
   role: UserRole;
   tenantId: number;
+  accountTenantId: number;
+  tenantContextId?: string;
 }
 
 export const CurrentUser = createParamDecorator(

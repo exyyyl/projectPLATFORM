@@ -10,6 +10,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
+import { Throttle } from '@nestjs/throttler';
 import { Public } from '../common/decorators/public.decorator';
 import { AuthService } from './auth.service';
 import { LoginDto, RegisterDto } from './dto';
@@ -22,6 +23,7 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @UseGuards(GuestOnlyGuard)
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
   @Post('register')
   @ApiOperation({ summary: 'Register a new guest user' })
   @ApiCreatedResponse({
@@ -42,6 +44,7 @@ export class AuthController {
   }
 
   @UseGuards(GuestOnlyGuard)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('login')
   @ApiOperation({ summary: 'Login as a guest' })
   @ApiCreatedResponse({
@@ -63,6 +66,7 @@ export class AuthController {
   }
 
   @UseGuards(GuestOnlyGuard)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('admin/login')
   @ApiOperation({ summary: 'Login to the admin dashboard' })
   @ApiCreatedResponse({
@@ -84,6 +88,7 @@ export class AuthController {
     return { accessToken: tokens.accessToken };
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('refresh')
   @ApiOperation({ summary: 'Rotate refresh token and issue a new token pair' })
   @ApiCookieAuth()
@@ -103,6 +108,7 @@ export class AuthController {
     return { accessToken: tokens.accessToken };
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('logout')
   @ApiOperation({ summary: 'Revoke refresh token and clear its cookie' })
   @ApiCookieAuth()

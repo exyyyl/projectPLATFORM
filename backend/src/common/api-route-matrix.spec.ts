@@ -13,7 +13,10 @@ describe('API route documentation', () => {
     }).compile();
     const app = moduleFixture.createNestApplication();
     app.setGlobalPrefix(API_PREFIX, {
-      exclude: [{ path: 'health', method: RequestMethod.GET }],
+      exclude: [
+        { path: 'health', method: RequestMethod.GET },
+        { path: 'health/ready', method: RequestMethod.GET },
+      ],
     });
 
     const document = SwaggerModule.createDocument(

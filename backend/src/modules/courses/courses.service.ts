@@ -16,8 +16,10 @@ import {
   UserRole,
 } from '@prisma/client';
 import { JwtPayload } from '../../common/decorators/current-user.decorator';
+import { hasTenantAdminAccess } from '../../common/security/tenant-access';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { BufferedUpload, FilesService } from '../files/files.service';
 import {
   AssignCourseGroupsDto,
   CreateCourseBlockDto,
@@ -27,6 +29,7 @@ import {
   UpdateCourseDto,
   UpdateCourseBlockDto,
   UpdateMaterialDto,
+  UploadCourseMaterialDto,
 } from './dto';
 
 const courseListInclude = {
@@ -43,26 +46,25 @@ export class CoursesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
+    private readonly files: FilesService,
   ) {}
 
   async findAll(user: JwtPayload) {
     const where: Prisma.CourseWhereInput =
-      user.role === UserRole.superadmin
-        ? {}
-        : user.role === UserRole.admin
-          ? { discipline: { tenantId: user.tenantId } }
-          : user.role === UserRole.teacher
-            ? { teacherId: user.id }
-            : {
-                status: CourseStatus.published,
-                courseGroups: {
-                  some: {
-                    teachingAssignment: {
-                      group: { userGroups: { some: { userId: user.id } } },
-                    },
+      user.role === UserRole.superadmin || user.role === UserRole.admin
+        ? { discipline: { tenantId: user.tenantId } }
+        : user.role === UserRole.teacher
+          ? { teacherId: user.id }
+          : {
+              status: CourseStatus.published,
+              courseGroups: {
+                some: {
+                  teachingAssignment: {
+                    group: { userGroups: { some: { userId: user.id } } },
                   },
                 },
-              };
+              },
+            };
     const courses = await this.prisma.course.findMany({
       where,
       include: courseListInclude,
@@ -126,10 +128,7 @@ export class CoursesService {
     if (!discipline) {
       throw new NotFoundException('Discipline not found');
     }
-    if (
-      user.role !== UserRole.superadmin &&
-      discipline.tenantId !== user.tenantId
-    ) {
+    if (discipline.tenantId !== user.tenantId) {
       throw new ForbiddenException('Discipline belongs to another tenant');
     }
 
@@ -158,6 +157,7 @@ export class CoursesService {
           isActive: true,
         },
       },
+      include: { teacher: { select: { fullName: true } } },
     });
     if (!assignedTeacher) {
       throw new ConflictException(
@@ -171,6 +171,8 @@ export class CoursesService {
         teacherId,
         title: dto.title,
         description: dto.description ?? '',
+        disciplineNameSnapshot: discipline.name,
+        teacherNameSnapshot: assignedTeacher.teacher.fullName,
       },
       include: courseListInclude,
     });
@@ -216,6 +218,10 @@ export class CoursesService {
         discipline: { tenantId: course.discipline.tenantId },
         group: { tenantId: course.discipline.tenantId },
       },
+      include: {
+        group: { select: { name: true } },
+        teacher: { select: { fullName: true } },
+      },
     });
     if (
       assignments.length !== assignmentIds.length ||
@@ -231,9 +237,11 @@ export class CoursesService {
     }
 
     await this.prisma.courseGroup.createMany({
-      data: assignmentIds.map((teachingAssignmentId) => ({
+      data: assignments.map((assignment) => ({
         courseId,
-        teachingAssignmentId,
+        teachingAssignmentId: assignment.id,
+        groupNameSnapshot: assignment.group.name,
+        teacherNameSnapshot: assignment.teacher.fullName,
       })),
       skipDuplicates: true,
     });
@@ -278,7 +286,12 @@ export class CoursesService {
     dto: CreateMaterialDto,
   ) {
     await this.ensureMutableCourse(courseId, user);
-    this.validateMaterialLocation(dto.type, dto.url, dto.filePath);
+    if (dto.type !== MaterialType.link) {
+      throw new BadRequestException(
+        'Use the multipart file endpoint for file materials',
+      );
+    }
+    this.validateMaterialLocation(dto.type, dto.url, null);
     if (dto.blockId) {
       await this.ensureCourseBlock(dto.blockId, courseId);
     }
@@ -292,7 +305,6 @@ export class CoursesService {
         title: dto.title,
         type: dto.type,
         url: dto.url,
-        filePath: dto.filePath,
         uploadedBy: user.id,
         defaultAvailableAt,
       },
@@ -315,6 +327,60 @@ export class CoursesService {
     return this.findMaterial(material.id, courseId);
   }
 
+  async uploadMaterial(
+    courseId: number,
+    user: JwtPayload,
+    dto: UploadCourseMaterialDto,
+    file?: BufferedUpload,
+  ) {
+    const course = await this.ensureMutableCourse(courseId, user);
+    if (!file) throw new BadRequestException('file is required');
+    if (dto.blockId) await this.ensureCourseBlock(dto.blockId, courseId);
+    const stored = await this.files.uploadMaterialFile(file, {
+      tenantId: course.discipline.tenantId,
+      ownerKind: 'courses',
+      ownerId: courseId,
+    });
+    const defaultAvailableAt = dto.defaultAvailableAt
+      ? new Date(dto.defaultAvailableAt)
+      : null;
+    try {
+      const material = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.material.create({
+          data: {
+            courseId,
+            blockId: dto.blockId,
+            title: dto.title,
+            type: MaterialType.file,
+            uploadedBy: user.id,
+            defaultAvailableAt,
+            ...stored,
+          },
+        });
+        const courseGroups = await tx.courseGroup.findMany({
+          where: { courseId },
+        });
+        if (courseGroups.length) {
+          await tx.materialRelease.createMany({
+            data: courseGroups.map((courseGroup) => ({
+              materialId: created.id,
+              courseGroupId: courseGroup.id,
+              status: defaultAvailableAt
+                ? MaterialReleaseStatus.scheduled
+                : MaterialReleaseStatus.draft,
+              scheduledAt: defaultAvailableAt,
+            })),
+          });
+        }
+        return created;
+      });
+      return this.findMaterial(material.id, courseId);
+    } catch (error) {
+      await this.files.removeObjects([stored.filePath]);
+      throw error;
+    }
+  }
+
   async updateMaterial(
     courseId: number,
     materialId: number,
@@ -326,11 +392,12 @@ export class CoursesService {
     }
     await this.ensureMutableCourse(courseId, user);
     const existing = await this.findMaterial(materialId, courseId);
-    const type = dto.type ?? existing.type;
+    const type = existing.type;
     const url = dto.url === undefined ? existing.url : dto.url;
-    const filePath =
-      dto.filePath === undefined ? existing.filePath : dto.filePath;
-    this.validateMaterialLocation(type, url, filePath);
+    if (type === MaterialType.file && dto.url !== undefined) {
+      throw new BadRequestException('A file material cannot contain url');
+    }
+    this.validateMaterialLocation(type, url, existing.filePath);
     const defaultAvailableAt =
       dto.defaultAvailableAt === undefined
         ? existing.defaultAvailableAt
@@ -343,9 +410,7 @@ export class CoursesService {
         where: { id: materialId },
         data: {
           title: dto.title,
-          type: dto.type,
           url: dto.url,
-          filePath: dto.filePath,
           ...(dto.defaultAvailableAt !== undefined
             ? { defaultAvailableAt }
             : {}),
@@ -372,6 +437,16 @@ export class CoursesService {
         : []),
     ]);
     return this.findMaterial(materialId, courseId);
+  }
+
+  async removeMaterial(courseId: number, materialId: number, user: JwtPayload) {
+    await this.ensureMutableCourse(courseId, user);
+    const material = await this.findMaterial(materialId, courseId);
+    await this.prisma.material.delete({ where: { id: materialId } });
+    if (material.filePath) {
+      await this.files.scheduleCleanupIfUnreferenced(material.filePath);
+    }
+    return material;
   }
 
   async setMaterialRelease(
@@ -470,8 +545,11 @@ export class CoursesService {
           id: true,
           title: true,
           gradingType: true,
+          maxScore: true,
+          deadline: true,
+          status: true,
           submissions: {
-            include: { grade: true },
+            include: { grade: true, files: { select: { id: true } } },
             orderBy: { attemptNumber: 'desc' },
           },
         },
@@ -482,45 +560,100 @@ export class CoursesService {
       courseGroupId,
       group: courseGroup.teachingAssignment.group,
       totalAssignments: assignments.length,
-      students: students.map((student) => {
-        let submittedAssignments = 0;
-        let gradedAssignments = 0;
-        let passedAssignments = 0;
-        for (const assignment of assignments) {
-          const submission = assignment.submissions.find(
-            ({ studentId }) => studentId === student.id,
-          );
-          if (!submission) continue;
-          submittedAssignments += 1;
-          if (!submission.grade) continue;
-          gradedAssignments += 1;
-          if (
-            assignment.gradingType === GradingType.scored ||
-            submission.grade.result === GradeResult.passed
-          ) {
-            passedAssignments += 1;
-          }
-        }
-        return {
-          ...student,
-          submittedAssignments,
-          gradedAssignments,
-          passedAssignments,
-          pendingReview: submittedAssignments - gradedAssignments,
-          progressPercent:
-            assignments.length === 0
-              ? 0
-              : Math.round((gradedAssignments / assignments.length) * 100),
-        };
-      }),
+      students: students.map((student) =>
+        this.buildStudentProgress(student, assignments),
+      ),
+    };
+  }
+
+  async getMyProgress(courseId: number, user: JwtPayload) {
+    if (user.role !== UserRole.student) {
+      throw new ForbiddenException('Student role is required');
+    }
+    const course = await this.findAccessibleCourse(courseId, user);
+    const assignments = await this.prisma.assignment.findMany({
+      where: {
+        courseId,
+        status: { in: [AssignmentStatus.published, AssignmentStatus.closed] },
+      },
+      select: {
+        id: true,
+        title: true,
+        gradingType: true,
+        maxScore: true,
+        deadline: true,
+        status: true,
+        submissions: {
+          where: { studentId: user.id },
+          include: { grade: true, files: { select: { id: true } } },
+          orderBy: { attemptNumber: 'desc' },
+        },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    const student = await this.prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+      select: { id: true, fullName: true, email: true },
+    });
+    return {
+      course: {
+        id: course.id,
+        title: course.title,
+        discipline: course.discipline,
+        teacher: course.teacher,
+      },
+      ...this.buildStudentProgress(student, assignments),
     };
   }
 
   async archive(courseId: number, user: JwtPayload) {
-    await this.ensureManageableCourse(courseId, user);
-    await this.prisma.course.update({
+    const course = await this.prisma.course.findUnique({
       where: { id: courseId },
-      data: { status: CourseStatus.archived, archivedAt: new Date() },
+      include: {
+        discipline: true,
+        teacher: { select: { fullName: true } },
+        courseGroups: {
+          include: {
+            teachingAssignment: {
+              include: {
+                group: { select: { name: true } },
+                teacher: { select: { fullName: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!course) throw new NotFoundException('Course not found');
+    const allowed =
+      hasTenantAdminAccess(user, course.discipline.tenantId) ||
+      (user.role === UserRole.teacher && course.teacherId === user.id);
+    if (!allowed) throw new ForbiddenException('You cannot manage this course');
+    if (course.status === CourseStatus.archived) {
+      return this.findOne(courseId, user);
+    }
+
+    const archivedAt = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.course.update({
+        where: { id: courseId },
+        data: {
+          status: CourseStatus.archived,
+          archivedAt,
+          disciplineNameSnapshot: course.discipline.name,
+          teacherNameSnapshot: course.teacher.fullName,
+        },
+      });
+      for (const courseGroup of course.courseGroups) {
+        await tx.courseGroup.update({
+          where: { id: courseGroup.id },
+          data: {
+            groupNameSnapshot: courseGroup.teachingAssignment.group.name,
+            teacherNameSnapshot:
+              courseGroup.teachingAssignment.teacher.fullName,
+          },
+        });
+      }
     });
     return this.findOne(courseId, user);
   }
@@ -636,6 +769,115 @@ export class CoursesService {
     return material;
   }
 
+  private buildStudentProgress<
+    T extends {
+      id: number;
+      fullName: string;
+      email: string;
+    },
+    A extends {
+      id: number;
+      title: string;
+      gradingType: GradingType;
+      maxScore: number | null;
+      deadline: Date | null;
+      status: AssignmentStatus;
+      submissions: Array<{
+        studentId: number;
+        id: number;
+        attemptNumber: number;
+        submittedAt: Date;
+        grade: {
+          id: number;
+          result: GradeResult | null;
+          score: Prisma.Decimal | null;
+          comment: string | null;
+          gradedAt: Date;
+        } | null;
+        files: Array<{ id: number }>;
+      }>;
+    },
+  >(student: T, assignments: A[]) {
+    let submittedAssignments = 0;
+    let gradedAssignments = 0;
+    let completedAssignments = 0;
+    let earnedScore = 0;
+    let possibleScore = 0;
+    const details = assignments.map((assignment) => {
+      if (assignment.gradingType === GradingType.scored) {
+        possibleScore += assignment.maxScore ?? 0;
+      }
+      const submission = assignment.submissions.find(
+        ({ studentId }) => studentId === student.id,
+      );
+      if (!submission) {
+        return {
+          assignmentId: assignment.id,
+          title: assignment.title,
+          gradingType: assignment.gradingType,
+          maxScore: assignment.maxScore,
+          deadline: assignment.deadline,
+          assignmentStatus: assignment.status,
+          progressStatus: 'not_submitted',
+          latestSubmission: null,
+        };
+      }
+      submittedAssignments += 1;
+      const grade = submission.grade;
+      if (grade) {
+        gradedAssignments += 1;
+        const completed =
+          assignment.gradingType === GradingType.scored ||
+          grade.result === GradeResult.passed;
+        if (completed) completedAssignments += 1;
+        if (grade.score) earnedScore += Number(grade.score);
+      }
+      return {
+        assignmentId: assignment.id,
+        title: assignment.title,
+        gradingType: assignment.gradingType,
+        maxScore: assignment.maxScore,
+        deadline: assignment.deadline,
+        assignmentStatus: assignment.status,
+        progressStatus: !grade
+          ? 'pending_review'
+          : assignment.gradingType === GradingType.pass_fail &&
+              grade.result === GradeResult.failed
+            ? 'failed'
+            : 'completed',
+        latestSubmission: {
+          id: submission.id,
+          attemptNumber: submission.attemptNumber,
+          submittedAt: submission.submittedAt,
+          fileCount: submission.files.length,
+          grade,
+        },
+      };
+    });
+    const totalAssignments = assignments.length;
+    return {
+      ...student,
+      totalAssignments,
+      submittedAssignments,
+      gradedAssignments,
+      completedAssignments,
+      pendingReview: submittedAssignments - gradedAssignments,
+      submissionPercent: this.percent(submittedAssignments, totalAssignments),
+      reviewPercent: this.percent(gradedAssignments, totalAssignments),
+      progressPercent: this.percent(completedAssignments, totalAssignments),
+      score: {
+        earned: Number(earnedScore.toFixed(2)),
+        possible: possibleScore,
+        percent: this.percent(earnedScore, possibleScore),
+      },
+      assignments: details,
+    };
+  }
+
+  private percent(value: number, total: number) {
+    return total === 0 ? 0 : Math.round((value / total) * 10_000) / 100;
+  }
+
   private async ensureManageableCourse(courseId: number, user: JwtPayload) {
     const course = await this.prisma.course.findUnique({
       where: { id: courseId },
@@ -645,9 +887,7 @@ export class CoursesService {
       throw new NotFoundException('Course not found');
     }
     const allowed =
-      user.role === UserRole.superadmin ||
-      (user.role === UserRole.admin &&
-        course.discipline.tenantId === user.tenantId) ||
+      hasTenantAdminAccess(user, course.discipline.tenantId) ||
       (user.role === UserRole.teacher && course.teacherId === user.id);
     if (!allowed) {
       throw new ForbiddenException('You cannot manage this course');
@@ -666,22 +906,20 @@ export class CoursesService {
   private async findAccessibleCourse(courseId: number, user: JwtPayload) {
     const where: Prisma.CourseWhereInput = {
       id: courseId,
-      ...(user.role === UserRole.superadmin
-        ? {}
-        : user.role === UserRole.admin
-          ? { discipline: { tenantId: user.tenantId } }
-          : user.role === UserRole.teacher
-            ? { teacherId: user.id }
-            : {
-                status: CourseStatus.published,
-                courseGroups: {
-                  some: {
-                    teachingAssignment: {
-                      group: { userGroups: { some: { userId: user.id } } },
-                    },
+      ...(user.role === UserRole.superadmin || user.role === UserRole.admin
+        ? { discipline: { tenantId: user.tenantId } }
+        : user.role === UserRole.teacher
+          ? { teacherId: user.id }
+          : {
+              status: CourseStatus.published,
+              courseGroups: {
+                some: {
+                  teachingAssignment: {
+                    group: { userGroups: { some: { userId: user.id } } },
                   },
                 },
-              }),
+              },
+            }),
     };
     const course = await this.prisma.course.findFirst({
       where,

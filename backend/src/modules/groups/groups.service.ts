@@ -100,6 +100,14 @@ export class GroupsService {
 
   async remove(groupId: number, tenantId: number) {
     const group = await this.findGroupDetail(groupId, tenantId);
+    const historicalReferences = await this.prisma.courseGroup.count({
+      where: { teachingAssignment: { groupId } },
+    });
+    if (historicalReferences > 0) {
+      throw new ConflictException(
+        'A group used by a course run cannot be deleted; archive the run and keep the group for history',
+      );
+    }
     await this.prisma.group.delete({ where: { id: groupId } });
     return group;
   }

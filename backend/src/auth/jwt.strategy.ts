@@ -36,11 +36,41 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('User account is unavailable');
     }
 
+    if (payload.tenantContextId !== undefined) {
+      if (user.role !== 'superadmin') {
+        throw new UnauthorizedException('Invalid tenant context');
+      }
+      const context = await this.prisma.tenantContextSession.findFirst({
+        where: {
+          id: payload.tenantContextId,
+          superadminId: user.id,
+          tenantId: payload.tenantId,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+          tenant: { isActive: true },
+        },
+        select: { id: true, tenantId: true },
+      });
+      if (!context || payload.accountTenantId !== user.tenantId) {
+        throw new UnauthorizedException('Tenant context is unavailable');
+      }
+
+      return {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        tenantId: context.tenantId,
+        accountTenantId: user.tenantId,
+        tenantContextId: context.id,
+      };
+    }
+
     return {
       id: user.id,
       email: user.email,
       role: user.role,
       tenantId: user.tenantId,
+      accountTenantId: user.tenantId,
     };
   }
 }

@@ -48,3 +48,4 @@ frontend/test-results/
 
 # Private local project notes (never commit)
 /backend/LOCAL_SECURITY_GUIDE.md
+/backend/LOCAL_LIMITS.md

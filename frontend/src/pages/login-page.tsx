@@ -1,108 +1,60 @@
-import { zodResolver } from "@hookform/resolvers/zod";
-import { KeyRound, LogIn, Mail } from "lucide-react";
-import { useForm } from "react-hook-form";
-import { Link, useNavigate } from "react-router-dom";
-import { z } from "zod";
+import { LogIn } from 'lucide-react'
+import { useState } from 'react'
+import { Navigate, useLocation } from 'react-router-dom'
+import type { FormEvent } from 'react'
 
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { grantProfileAccess } from "@/lib/auth";
-
-const loginSchema = z.object({
-  email: z.string().optional(),
-  password: z.string().optional(),
-});
-
-type LoginFormValues = z.infer<typeof loginSchema>;
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { ApiError, apiMessage } from '@/lib/api'
+import { useSession } from '@/providers/session-context'
 
 export default function LoginPage() {
-  const navigate = useNavigate();
-  const {
-    register,
-    handleSubmit,
-  } = useForm<LoginFormValues>({
-    resolver: zodResolver(loginSchema),
-    defaultValues: {
-      email: "",
-      password: "",
-    },
-  });
+  const { user, login } = useSession()
+  const location = useLocation()
+  const state = location.state as { from?: unknown } | null
+  const from = typeof state?.from === 'string' && /^\/(?!\/|\\)/.test(state.from) ? state.from : '/'
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
 
-  const onSubmit = () => {
-    grantProfileAccess();
-    navigate("/profile");
-  };
+  if (user) return <Navigate to={from} replace />
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending) return
+    const form = new FormData(event.currentTarget)
+    setPending(true)
+    setError('')
+    try {
+      await login(String(form.get('email')).trim(), String(form.get('password')))
+    } catch (failure) {
+      setError(failure instanceof ApiError && failure.status === 403
+        ? 'Сессия уже существует. Обновите страницу, чтобы открыть кабинет.'
+        : apiMessage(failure, 'Не удалось войти. Проверьте подключение и попробуйте снова.'))
+    } finally {
+      setPending(false)
+    }
+  }
 
   return (
-    <section className="mx-auto flex max-w-md flex-col justify-center py-10">
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-2xl">
-            <LogIn className="size-5 text-primary" />
-            Авторизация
-          </CardTitle>
-          <CardDescription>
-            Нажмите «Войти», чтобы открыть интерфейс профиля.
-          </CardDescription>
-        </CardHeader>
-        <form onSubmit={handleSubmit(onSubmit)} noValidate>
-          <CardContent className="space-y-5">
-            <div className="space-y-2">
-              <label className="text-sm font-medium" htmlFor="email">
-                Электронная почта
-              </label>
-              <div className="relative">
-                <Mail className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  id="email"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="name@example.com"
-                  className="pl-9"
-                  {...register("email")}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <label className="text-sm font-medium" htmlFor="password">
-                Пароль
-              </label>
-              <div className="relative">
-                <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  id="password"
-                  type="password"
-                  autoComplete="current-password"
-                  placeholder="Введите пароль"
-                  className="pl-9"
-                  {...register("password")}
-                />
-              </div>
-            </div>
-          </CardContent>
-          <CardFooter className="flex-col items-stretch gap-3">
-            <Button type="submit" className="w-full">
-              <LogIn />
-              Войти
-            </Button>
-            <Link
-              className="text-center text-sm text-primary hover:underline"
-              to="/login"
-            >
-              Забыл пароль
-            </Link>
-          </CardFooter>
-        </form>
-      </Card>
+    <section className="workspace-card mx-auto mt-8 max-w-md space-y-5" aria-labelledby="login-heading">
+      <div className="space-y-2">
+        <h1 id="login-heading" className="workspace-title">Вход в кабинет</h1>
+        <p className="workspace-muted text-sm">Войдите, чтобы открыть свои курсы и задания.</p>
+      </div>
+      <form className="grid gap-4" onSubmit={submit}>
+        <label className="grid gap-2 text-sm font-medium">
+          Электронная почта
+          <Input name="email" type="email" autoComplete="username" required maxLength={254} />
+        </label>
+        <label className="grid gap-2 text-sm font-medium">
+          Пароль
+          <Input name="password" type="password" autoComplete="current-password" required maxLength={72} />
+        </label>
+        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+        <Button type="submit" disabled={pending}>
+          <LogIn aria-hidden="true" /> {pending ? 'Входим…' : 'Войти'}
+        </Button>
+      </form>
     </section>
-  );
+  )
 }

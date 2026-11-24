@@ -1,6 +1,7 @@
 export { AdminModule } from './admin/admin.module';
 export { AcademicModule } from './academic/academic.module';
 export { AssignmentsModule } from './assignments/assignments.module';
+export { AuditModule } from './audit/audit.module';
 export { ChatModule } from './chat/chat.module';
 export { CoursesModule } from './courses/courses.module';
 export { CourseTemplatesModule } from './course-templates/course-templates.module';
@@ -8,8 +9,9 @@ export { DisciplinesModule } from './disciplines/disciplines.module';
 export { FilesModule } from './files/files.module';
 export { GradesModule } from './grades/grades.module';
 export { GroupsModule } from './groups/groups.module';
-export { MaterialsModule } from './materials/materials.module';
 export { NewsModule } from './news/news.module';
 export { NotificationsModule } from './notifications/notifications.module';
 export { SubmissionsModule } from './submissions/submissions.module';
+export { SuperadminModule } from './superadmin/superadmin.module';
 export { UsersModule } from './users/users.module';
+export { WorkersModule } from './workers/workers.module';

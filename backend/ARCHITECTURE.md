@@ -152,7 +152,7 @@ CoursesService     → DisciplinesService (проверка доступа)
 cd backend
 npm install
 npx prisma migrate dev --name edu_platform_domain
-npm run start:dev
+npm run dev:watch
 ```
 
 Проверка: `GET http://localhost:3000/health`, `GET http://localhost:3000/api/auth/login` (заглушка).

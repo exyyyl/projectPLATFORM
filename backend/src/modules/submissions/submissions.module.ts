@@ -2,12 +2,14 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MulterModule } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
+import { AssignmentsModule } from '../assignments/assignments.module';
 import { FilesModule } from '../files/files.module';
 import { SubmissionsController } from './submissions.controller';
 import { SubmissionsService } from './submissions.service';
 
 @Module({
   imports: [
+    AssignmentsModule,
     FilesModule,
     MulterModule.registerAsync({
       imports: [ConfigModule],

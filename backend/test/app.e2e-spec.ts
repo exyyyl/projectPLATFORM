@@ -4,14 +4,27 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { CourseStatus, NotificationType, UserRole } from '@prisma/client';
+import { HttpAdapterHost } from '@nestjs/core';
+import {
+  CourseStatus,
+  MaterialType,
+  NotificationType,
+  UserRole,
+} from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import cookieParser from 'cookie-parser';
+import type {
+  NextFunction,
+  Request as ExpressRequest,
+  Response as ExpressResponse,
+} from 'express';
 import request, { Response } from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 import { API_PREFIX } from './../src/common/constants';
 import { PrismaService } from './../src/prisma/prisma.service';
+import { MaterialReleaseWorker } from './../src/modules/workers/material-release.worker';
+import { ApiExceptionFilter } from './../src/common/http/api-exception.filter';
 
 interface TokenResponse {
   accessToken: string;
@@ -33,6 +46,21 @@ interface AdminUsersListResponse {
     total: number;
     totalPages: number;
   };
+}
+
+interface ImportUsersResponse {
+  created: number;
+  users: UserResponse[];
+}
+
+interface AuditLogsResponse {
+  items: Array<{
+    action: string;
+    entity: string;
+    entityId: number | null;
+    metadata: Record<string, unknown> | null;
+  }>;
+  pagination: { total: number };
 }
 
 interface GroupResponse {
@@ -143,6 +171,7 @@ interface AssignmentResponse {
 describe('App (e2e)', () => {
   let app: INestApplication<App>;
   let prisma: PrismaService;
+  let materialReleaseWorker: MaterialReleaseWorker;
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -150,11 +179,23 @@ describe('App (e2e)', () => {
     }).compile();
 
     prisma = moduleFixture.get(PrismaService);
+    materialReleaseWorker = moduleFixture.get(MaterialReleaseWorker);
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix(API_PREFIX, {
-      exclude: [{ path: 'health', method: RequestMethod.GET }],
+      exclude: [
+        { path: 'health', method: RequestMethod.GET },
+        { path: 'health/ready', method: RequestMethod.GET },
+      ],
     });
     app.use(cookieParser());
+    app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+      req.requestId = req.header('x-request-id') ?? 'e2e-request-id';
+      res.setHeader('x-request-id', req.requestId);
+      next();
+    });
+    app.useGlobalFilters(
+      new ApiExceptionFilter(moduleFixture.get(HttpAdapterHost)),
+    );
     app.useGlobalPipes(
       new ValidationPipe({
         whitelist: true,
@@ -180,14 +221,56 @@ describe('App (e2e)', () => {
       .expect(200);
     expect(health.body as Record<string, unknown>).toEqual({
       status: 'ok',
+      check: 'liveness',
       timestamp: expect.any(String),
     });
+
+    const readiness = await request(app.getHttpServer())
+      .get('/health/ready')
+      .expect(200);
+    expect(readiness.body as Record<string, unknown>).toEqual(
+      expect.objectContaining({
+        status: 'ok',
+        check: 'readiness',
+        dependencies: {
+          database: {
+            status: 'up',
+            latencyMs: expect.any(Number),
+          },
+        },
+      }),
+    );
   });
 
   it('blocks a protected route without an access token', () => {
     return request(app.getHttpServer())
       .get(`/${API_PREFIX}/courses`)
       .expect(401);
+  });
+
+  it('returns the documented error envelope and request ID', async () => {
+    const response = await request(app.getHttpServer())
+      .post(`/${API_PREFIX}/auth/login`)
+      .set('x-request-id', 'frontend-contract-test')
+      .send({
+        email: 'not-an-email',
+        password: '',
+        unexpected: true,
+      })
+      .expect(400);
+
+    expect(response.headers['x-request-id']).toBe('frontend-contract-test');
+    expect(response.body).toEqual(
+      expect.objectContaining({
+        statusCode: 400,
+        code: 'BAD_REQUEST',
+        message: expect.any(String),
+        details: expect.any(Array),
+        timestamp: expect.any(String),
+        path: `/${API_PREFIX}/auth/login`,
+        requestId: 'frontend-contract-test',
+      }),
+    );
   });
 
   it('allows login for guests but blocks login and registration for authenticated users', async () => {
@@ -236,15 +319,35 @@ describe('App (e2e)', () => {
       .set('Authorization', `Bearer ${student.accessToken}`)
       .expect(403);
     await request(app.getHttpServer())
-      .post(`/${API_PREFIX}/submissions/1/grade`)
+      .put(`/${API_PREFIX}/submissions/1/grade`)
       .set('Authorization', `Bearer ${student.accessToken}`)
+      .send({ score: 90 })
       .expect(403);
 
     const teacher = await login('teacher@demo.local');
-    await request(app.getHttpServer())
-      .post(`/${API_PREFIX}/submissions/1/grade`)
+    const gradeResponse = await request(app.getHttpServer())
+      .put(`/${API_PREFIX}/submissions/1/grade`)
       .set('Authorization', `Bearer ${teacher.accessToken}`)
-      .expect(201);
+      .send({ score: 90.5, comment: 'Исправленная оценка' })
+      .expect(200);
+    expect(gradeResponse.body).toEqual(
+      expect.objectContaining({ submissionId: 1, score: '90.5' }),
+    );
+
+    await request(app.getHttpServer())
+      .put(`/${API_PREFIX}/submissions/1/grade`)
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .send({ result: 'passed' })
+      .expect(400);
+
+    const history = await request(app.getHttpServer())
+      .get(`/${API_PREFIX}/submissions/1/grade/history`)
+      .set('Authorization', `Bearer ${student.accessToken}`)
+      .expect(200);
+    expect(history.body).toEqual([
+      expect.objectContaining({ revision: 1, score: '87.5' }),
+      expect.objectContaining({ revision: 2, score: '90.5' }),
+    ]);
 
     const admin = await login('admin@demo.local');
     const response = await request(app.getHttpServer())
@@ -258,6 +361,46 @@ describe('App (e2e)', () => {
         expect.objectContaining({ email: 'admin@demo.local', role: 'admin' }),
       ]),
     );
+  });
+
+  it('shows personal submission history without exposing other attempts', async () => {
+    const [firstStudent, secondStudent, teacher] = await Promise.all([
+      login('student@demo.local'),
+      login('student2@demo.local'),
+      login('teacher2@demo.local'),
+    ]);
+    const endpoint = `/${API_PREFIX}/assignments/2/submissions/me`;
+
+    const first = await request(app.getHttpServer())
+      .get(endpoint)
+      .set('Authorization', `Bearer ${firstStudent.accessToken}`)
+      .expect(200);
+    expect(first.body).toEqual([
+      expect.objectContaining({
+        student: expect.objectContaining({ email: 'student@demo.local' }),
+        files: [expect.objectContaining({ originalName: 'schema-v1.sql' })],
+      }),
+    ]);
+
+    const second = await request(app.getHttpServer())
+      .get(endpoint)
+      .set('Authorization', `Bearer ${secondStudent.accessToken}`)
+      .expect(200);
+    expect(second.body).toEqual([
+      expect.objectContaining({
+        student: expect.objectContaining({ email: 'student2@demo.local' }),
+      }),
+    ]);
+
+    await request(app.getHttpServer()).get(endpoint).expect(401);
+    await request(app.getHttpServer())
+      .get(endpoint)
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/${API_PREFIX}/assignments/2147483647/submissions/me`)
+      .set('Authorization', `Bearer ${firstStudent.accessToken}`)
+      .expect(404);
   });
 
   it('returns a role-specific academic overview and protects superadmin role assignment', async () => {
@@ -321,6 +464,18 @@ describe('App (e2e)', () => {
     const tenant = await prisma.tenant.findUniqueOrThrow({
       where: { domain: 'demo.local' },
     });
+    const foreignTenant = await prisma.tenant.create({
+      data: {
+        name: 'E2E Foreign Tenant',
+        domain: `foreign-${Date.now()}.e2e.local`,
+      },
+    });
+    const foreignGroup = await prisma.group.create({
+      data: {
+        tenantId: foreignTenant.id,
+        name: `FOREIGN-${Date.now()}`,
+      },
+    });
     const superadminEmail = 'e2e-superadmin@platform.local';
     const superadminPassword = 'e2e-superadmin-password';
     const superadminUser = await prisma.user.create({
@@ -338,6 +493,145 @@ describe('App (e2e)', () => {
         .send({ email: superadminEmail, password: superadminPassword })
         .expect(201);
       const superadmin = superadminResponse.body as TokenResponse;
+      const superadminRefreshCookie = getRefreshCookie(superadminResponse);
+
+      await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/superadmin/tenants`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(403);
+
+      const tenantsResponse = await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/superadmin/tenants`)
+        .set('Authorization', `Bearer ${superadmin.accessToken}`)
+        .expect(200);
+      expect(tenantsResponse.body).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: foreignTenant.id, isActive: true }),
+        ]),
+      );
+
+      await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/admin/groups`)
+        .query({ search: foreignGroup.name })
+        .set('Authorization', `Bearer ${superadmin.accessToken}`)
+        .expect(200)
+        .expect(({ body }: Response) => {
+          expect((body as { items: unknown[] }).items).toEqual([]);
+        });
+
+      const contextResponse = await request(app.getHttpServer())
+        .post(`/${API_PREFIX}/superadmin/tenant-context`)
+        .set('Authorization', `Bearer ${superadmin.accessToken}`)
+        .send({ tenantId: foreignTenant.id })
+        .expect(201);
+      const contextToken = (contextResponse.body as TokenResponse).accessToken;
+      expect(contextResponse.body).toEqual(
+        expect.objectContaining({
+          context: expect.objectContaining({
+            active: true,
+            accountTenantId: tenant.id,
+            tenant: expect.objectContaining({ id: foreignTenant.id }),
+            expiresAt: expect.any(String),
+          }),
+        }),
+      );
+
+      await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/admin/groups`)
+        .query({ search: foreignGroup.name })
+        .set('Authorization', `Bearer ${contextToken}`)
+        .expect(200)
+        .expect(({ body }: Response) => {
+          expect((body as { items: unknown[] }).items).toEqual([
+            expect.objectContaining({ id: foreignGroup.id }),
+          ]);
+        });
+
+      await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/users/me`)
+        .set('Authorization', `Bearer ${contextToken}`)
+        .expect(200)
+        .expect(({ body }: Response) => {
+          expect(body).toEqual(
+            expect.objectContaining({
+              id: superadminUser.id,
+              tenantId: tenant.id,
+            }),
+          );
+        });
+
+      const tenantOverview = await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/academic/overview`)
+        .set('Authorization', `Bearer ${contextToken}`)
+        .expect(200);
+      expect(tenantOverview.body).toEqual(
+        expect.objectContaining({
+          role: 'superadmin',
+          mode: 'tenant',
+          tenant: expect.objectContaining({ id: foreignTenant.id }),
+        }),
+      );
+
+      const createdContextGroup = await request(app.getHttpServer())
+        .post(`/${API_PREFIX}/admin/groups`)
+        .set('Authorization', `Bearer ${contextToken}`)
+        .send({ name: `CONTEXT-${Date.now()}` })
+        .expect(201);
+      expect(
+        await prisma.group.findFirst({
+          where: {
+            id: (createdContextGroup.body as GroupResponse).id,
+            tenantId: foreignTenant.id,
+          },
+        }),
+      ).not.toBeNull();
+
+      const contextStatus = await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/superadmin/tenant-context`)
+        .set('Authorization', `Bearer ${contextToken}`)
+        .expect(200);
+      expect(contextStatus.body).toEqual(
+        expect.objectContaining({ active: true, accountTenantId: tenant.id }),
+      );
+
+      const exitResponse = await request(app.getHttpServer())
+        .delete(`/${API_PREFIX}/superadmin/tenant-context`)
+        .set('Authorization', `Bearer ${contextToken}`)
+        .expect(200);
+      const baseTokenAfterExit = (exitResponse.body as TokenResponse)
+        .accessToken;
+      await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/admin/groups`)
+        .set('Authorization', `Bearer ${contextToken}`)
+        .expect(401);
+
+      const secondContextResponse = await request(app.getHttpServer())
+        .post(`/${API_PREFIX}/superadmin/tenant-context`)
+        .set('Authorization', `Bearer ${baseTokenAfterExit}`)
+        .send({ tenantId: foreignTenant.id })
+        .expect(201);
+      const secondContextToken = (secondContextResponse.body as TokenResponse)
+        .accessToken;
+
+      const refreshedResponse = await request(app.getHttpServer())
+        .post(`/${API_PREFIX}/auth/refresh`)
+        .set('Cookie', superadminRefreshCookie)
+        .expect(201);
+      const refreshedBaseToken = (refreshedResponse.body as TokenResponse)
+        .accessToken;
+      await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/admin/groups`)
+        .set('Authorization', `Bearer ${secondContextToken}`)
+        .expect(401);
+      await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/admin/groups`)
+        .query({ search: foreignGroup.name })
+        .set('Authorization', `Bearer ${refreshedBaseToken}`)
+        .expect(200)
+        .expect(({ body }: Response) => {
+          expect((body as { items: unknown[] }).items).toEqual([]);
+        });
+
       const superadminOverview = await request(app.getHttpServer())
         .get(`/${API_PREFIX}/academic/overview`)
         .set('Authorization', `Bearer ${superadmin.accessToken}`)
@@ -351,7 +645,13 @@ describe('App (e2e)', () => {
         }),
       );
     } finally {
+      await prisma.auditLog.deleteMany({
+        where: {
+          OR: [{ tenantId: foreignTenant.id }, { userId: superadminUser.id }],
+        },
+      });
       await prisma.user.delete({ where: { id: superadminUser.id } });
+      await prisma.tenant.delete({ where: { id: foreignTenant.id } });
     }
   });
 
@@ -489,6 +789,90 @@ describe('App (e2e)', () => {
     expect(inactiveUsers.items).toEqual([
       expect.objectContaining({ id: createdUser.id, isActive: false }),
     ]);
+  });
+
+  it('imports CSV users atomically and records a safe tenant audit event', async () => {
+    const admin = await login('admin@demo.local');
+    const suffix = Date.now();
+    const studentEmail = `csv-student-${suffix}@demo.local`;
+    const teacherEmail = `csv-teacher-${suffix}@demo.local`;
+    const rejectedEmail = `csv-rejected-${suffix}@demo.local`;
+    const csv = [
+      'email,fullName,role,password,isActive',
+      `${studentEmail},"CSV, Student",student,password123,true`,
+      `${teacherEmail},CSV Teacher,teacher,password456,false`,
+    ].join('\r\n');
+
+    try {
+      const importedResponse = await request(app.getHttpServer())
+        .post(`/${API_PREFIX}/admin/users/import`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .attach('file', Buffer.from(csv, 'utf8'), {
+          filename: 'users.csv',
+          contentType: 'text/csv',
+        })
+        .expect(201);
+      const imported = importedResponse.body as ImportUsersResponse;
+      expect(imported.created).toBe(2);
+      expect(imported.users).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            email: studentEmail,
+            fullName: 'CSV, Student',
+            role: 'student',
+            isActive: true,
+          }),
+          expect.objectContaining({
+            email: teacherEmail,
+            role: 'teacher',
+            isActive: false,
+          }),
+        ]),
+      );
+
+      const rejectedCsv = [
+        'email,fullName,role,password',
+        'admin@demo.local,Existing Admin,student,password123',
+        `${rejectedEmail},Must Not Exist,student,password123`,
+      ].join('\n');
+      await request(app.getHttpServer())
+        .post(`/${API_PREFIX}/admin/users/import`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .attach('file', Buffer.from(rejectedCsv, 'utf8'), {
+          filename: 'rejected.csv',
+          contentType: 'text/csv',
+        })
+        .expect(409);
+      expect(await prisma.user.count({ where: { email: rejectedEmail } })).toBe(
+        0,
+      );
+
+      const auditResponse = await request(app.getHttpServer())
+        .get(`/${API_PREFIX}/admin/audit-logs`)
+        .query({ action: 'admin.users.importUsers', entity: 'User' })
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(200);
+      const audit = auditResponse.body as AuditLogsResponse;
+      expect(audit.pagination.total).toBeGreaterThanOrEqual(1);
+      expect(audit.items[0]).toEqual(
+        expect.objectContaining({
+          action: 'admin.users.importUsers',
+          entity: 'User',
+          entityId: null,
+          metadata: expect.objectContaining({
+            method: 'POST',
+            path: `/${API_PREFIX}/admin/users/import`,
+          }),
+        }),
+      );
+      expect(JSON.stringify(audit.items[0].metadata)).not.toContain(
+        'password123',
+      );
+    } finally {
+      await prisma.user.deleteMany({
+        where: { email: { in: [studentEmail, teacherEmail, rejectedEmail] } },
+      });
+    }
   });
 
   it('manages groups, students and teacher-discipline-group assignments', async () => {
@@ -718,6 +1102,24 @@ describe('App (e2e)', () => {
     ]);
     const title = `News lifecycle ${Date.now()}`;
 
+    await request(app.getHttpServer())
+      .post(`/${API_PREFIX}/admin/news`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({
+        title: 'Unsafe raw HTML',
+        bodyMarkdown: '<img src=x onerror=alert(1)>',
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post(`/${API_PREFIX}/admin/news`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({
+        title: 'Unsafe URL scheme',
+        bodyMarkdown: '[click](javascript:alert(1))',
+      })
+      .expect(400);
+
     const createResponse = await request(app.getHttpServer())
       .post(`/${API_PREFIX}/admin/news`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
@@ -898,6 +1300,36 @@ describe('App (e2e)', () => {
       (hiddenMaterialCourse.body as CourseDetailResponse).materials,
     ).toHaveLength(0);
 
+    const dueMaterialResponse = await request(app.getHttpServer())
+      .post(`/${API_PREFIX}/courses/${courseId}/materials`)
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .send({
+        title: 'Автоматически опубликованный материал',
+        type: 'link',
+        url: 'https://example.com/automatic-material',
+        defaultAvailableAt: new Date(Date.now() - 60_000).toISOString(),
+      })
+      .expect(201);
+    const dueMaterial =
+      dueMaterialResponse.body as CourseDetailResponse['materials'][number];
+    const workerResult = await materialReleaseWorker.publishDue(new Date());
+    expect(workerResult.published).toBeGreaterThanOrEqual(1);
+    const workerRepeat = await materialReleaseWorker.publishDue(new Date());
+    expect(workerRepeat.published).toBe(0);
+
+    const studentProgress = await request(app.getHttpServer())
+      .get(`/${API_PREFIX}/courses/${courseId}/progress`)
+      .set('Authorization', `Bearer ${student.accessToken}`)
+      .expect(200);
+    expect(studentProgress.body).toEqual(
+      expect.objectContaining({
+        email: 'student@demo.local',
+        totalAssignments: 0,
+        progressPercent: 0,
+        assignments: [],
+      }),
+    );
+
     await request(app.getHttpServer())
       .put(
         `/${API_PREFIX}/courses/${courseId}/materials/${material.id}/groups/${courseGroup.id}/release`,
@@ -962,6 +1394,12 @@ describe('App (e2e)', () => {
           type === 'material_published' && referenceId === material.id,
       ),
     ).toHaveLength(1);
+    expect(
+      notifications.items.filter(
+        ({ type, referenceId }) =>
+          type === 'material_published' && referenceId === dueMaterial.id,
+      ),
+    ).toHaveLength(1);
     expect(notification).toEqual(
       expect.objectContaining({
         title: 'Новый материал: Материал с индивидуальной датой',
@@ -977,6 +1415,60 @@ describe('App (e2e)', () => {
       .expect(({ body }: Response) => {
         expect(body).toEqual(expect.objectContaining({ isRead: true }));
       });
+  });
+
+  it('supports an immutable assignment chat with participant notifications', async () => {
+    const [student, teacher] = await Promise.all([
+      login('student@demo.local'),
+      login('teacher2@demo.local'),
+    ]);
+    const studentMessage = await request(app.getHttpServer())
+      .post(`/${API_PREFIX}/assignments/2/chat`)
+      .set('Authorization', `Bearer ${student.accessToken}`)
+      .send({ content: 'Подскажите, можно ли пересдать лабораторную?' })
+      .expect(201);
+    const studentChatMessage = studentMessage.body as { id: number };
+    expect(studentMessage.body).toEqual(
+      expect.objectContaining({
+        assignmentId: 2,
+        content: 'Подскажите, можно ли пересдать лабораторную?',
+        sender: expect.objectContaining({ role: 'student' }),
+      }),
+    );
+
+    await request(app.getHttpServer())
+      .post(`/${API_PREFIX}/assignments/2/chat`)
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .send({ content: 'Да, отправьте новую попытку до дедлайна.' })
+      .expect(201);
+
+    const messages = await request(app.getHttpServer())
+      .get(`/${API_PREFIX}/assignments/2/chat`)
+      .set('Authorization', `Bearer ${student.accessToken}`)
+      .expect(200);
+    expect(messages.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          content: 'Подскажите, можно ли пересдать лабораторную?',
+        }),
+        expect.objectContaining({
+          content: 'Да, отправьте новую попытку до дедлайна.',
+        }),
+      ]),
+    );
+
+    const teacherNotifications = await request(app.getHttpServer())
+      .get(`/${API_PREFIX}/notifications`)
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .expect(200);
+    expect((teacherNotifications.body as NotificationsResponse).items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'chat_message',
+          referenceId: studentChatMessage.id,
+        }),
+      ]),
+    );
   });
 
   it('creates an academic-year run from a template and manages blocks and assignments', async () => {
@@ -1059,6 +1551,18 @@ describe('App (e2e)', () => {
       .send({ description: 'Обновлённое описание задания.' })
       .expect(200);
 
+    const templateMaterialResponse = await request(app.getHttpServer())
+      .post(`/${API_PREFIX}/course-templates/${template.id}/materials/links`)
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .send({
+        blockId: block.id,
+        title: 'Справочник шаблона',
+        url: 'https://example.com/template-reference',
+        availableOffsetDays: 7,
+      })
+      .expect(201);
+    const templateMaterial = templateMaterialResponse.body as { id: number };
+
     const startsAt = new Date('2098-09-01T09:00:00.000Z');
     const runResponse = await request(app.getHttpServer())
       .post(`/${API_PREFIX}/course-templates/${template.id}/runs`)
@@ -1077,6 +1581,13 @@ describe('App (e2e)', () => {
       templateVersion: number;
       blocks: Array<{ id: number; title: string }>;
       assignments: AssignmentResponse[];
+      materials: Array<{
+        id: number;
+        title: string;
+        url: string | null;
+        defaultAvailableAt: string | null;
+        releases: Array<{ status: string; scheduledAt: string | null }>;
+      }>;
     };
     expect(run).toEqual(
       expect.objectContaining({
@@ -1088,6 +1599,23 @@ describe('App (e2e)', () => {
       expect.objectContaining({ title: 'Модуль 1. Основы' }),
     ]);
     expect(run.assignments).toHaveLength(1);
+    expect(run.materials).toEqual([
+      expect.objectContaining({
+        title: 'Справочник шаблона',
+        url: 'https://example.com/template-reference',
+        defaultAvailableAt: new Date(
+          startsAt.getTime() + 7 * 24 * 60 * 60 * 1000,
+        ).toISOString(),
+        releases: [
+          expect.objectContaining({
+            status: 'scheduled',
+            scheduledAt: new Date(
+              startsAt.getTime() + 7 * 24 * 60 * 60 * 1000,
+            ).toISOString(),
+          }),
+        ],
+      }),
+    ]);
     const assignment = run.assignments[0];
     expect(assignment.deadline).toBe(
       new Date(startsAt.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString(),
@@ -1158,6 +1686,17 @@ describe('App (e2e)', () => {
       .set('Authorization', `Bearer ${teacher.accessToken}`)
       .expect(409);
 
+    const studentRecord = await prisma.user.findFirstOrThrow({
+      where: { email: 'student@demo.local' },
+    });
+    const archivedSubmission = await prisma.submission.create({
+      data: {
+        assignmentId: assignment.id,
+        studentId: studentRecord.id,
+        attemptNumber: 1,
+      },
+    });
+
     await request(app.getHttpServer())
       .post(`/${API_PREFIX}/courses/${run.id}/archive`)
       .set('Authorization', `Bearer ${teacher.accessToken}`)
@@ -1167,9 +1706,35 @@ describe('App (e2e)', () => {
           expect.objectContaining({
             status: 'archived',
             archivedAt: expect.any(String),
+            disciplineNameSnapshot: expect.any(String),
+            teacherNameSnapshot: expect.any(String),
+            courseGroups: [
+              expect.objectContaining({
+                groupNameSnapshot: expect.any(String),
+                teacherNameSnapshot: expect.any(String),
+              }),
+            ],
           }),
         );
       });
+    await request(app.getHttpServer())
+      .put(`/${API_PREFIX}/submissions/${archivedSubmission.id}/grade`)
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .send({ score: 90 })
+      .expect(409);
+    const admin = await login('admin@demo.local');
+    await request(app.getHttpServer())
+      .delete(
+        `/${API_PREFIX}/admin/disciplines/${algorithms?.id}/teaching-assignments/${targetGroup?.teachingAssignmentId}`,
+      )
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(409);
+    await request(app.getHttpServer())
+      .delete(
+        `/${API_PREFIX}/course-templates/${template.id}/materials/${templateMaterial.id}`,
+      )
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .expect(200);
     await request(app.getHttpServer())
       .post(`/${API_PREFIX}/courses/${run.id}/blocks`)
       .set('Authorization', `Bearer ${teacher.accessToken}`)
@@ -1185,6 +1750,90 @@ describe('App (e2e)', () => {
       .set('Authorization', `Bearer ${teacher.accessToken}`)
       .send({ academicYear: '2099/2100' })
       .expect(409);
+  });
+
+  it('queues unreferenced MinIO objects and preserves shared material files', async () => {
+    const teacher = await login('teacher@demo.local');
+    const [tenant, teacherRecord, discipline] = await Promise.all([
+      prisma.tenant.findUniqueOrThrow({ where: { domain: 'demo.local' } }),
+      prisma.user.findFirstOrThrow({
+        where: { email: 'teacher@demo.local' },
+      }),
+      prisma.discipline.findFirstOrThrow({
+        where: {
+          tenant: { domain: 'demo.local' },
+          disciplineTeachers: {
+            some: { teacher: { email: 'teacher@demo.local' } },
+          },
+        },
+      }),
+    ]);
+    const course = await prisma.course.create({
+      data: {
+        disciplineId: discipline.id,
+        teacherId: teacherRecord.id,
+        title: `Cleanup lifecycle ${Date.now()}`,
+      },
+    });
+    const template = await prisma.courseTemplate.create({
+      data: {
+        tenantId: tenant.id,
+        disciplineId: discipline.id,
+        ownerId: teacherRecord.id,
+        title: `Shared file template ${Date.now()}`,
+      },
+    });
+    const sharedPath = `tenants/${tenant.id}/templates/${template.id}/materials/shared.pdf`;
+    const templateMaterial = await prisma.courseTemplateMaterial.create({
+      data: {
+        templateId: template.id,
+        title: 'Shared PDF',
+        type: MaterialType.file,
+        filePath: sharedPath,
+        originalName: 'shared.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 12,
+        checksumSha256: 'test-shared-checksum',
+        uploadedBy: teacherRecord.id,
+      },
+    });
+    const courseMaterial = await prisma.material.create({
+      data: {
+        courseId: course.id,
+        title: 'Shared PDF',
+        type: MaterialType.file,
+        filePath: sharedPath,
+        originalName: 'shared.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 12,
+        checksumSha256: 'test-shared-checksum',
+        uploadedBy: teacherRecord.id,
+      },
+    });
+
+    await request(app.getHttpServer())
+      .delete(
+        `/${API_PREFIX}/course-templates/${template.id}/materials/${templateMaterial.id}`,
+      )
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .expect(200);
+    expect(
+      await prisma.fileCleanupTask.findUnique({
+        where: { filePath: sharedPath },
+      }),
+    ).toBeNull();
+
+    await request(app.getHttpServer())
+      .delete(
+        `/${API_PREFIX}/courses/${course.id}/materials/${courseMaterial.id}`,
+      )
+      .set('Authorization', `Bearer ${teacher.accessToken}`)
+      .expect(200);
+    expect(
+      await prisma.fileCleanupTask.findUniqueOrThrow({
+        where: { filePath: sharedPath },
+      }),
+    ).toEqual(expect.objectContaining({ status: 'pending', attempts: 0 }));
   });
 
   it('immediately rejects access and refresh tokens of an inactive user', async () => {
@@ -1227,6 +1876,44 @@ describe('App (e2e)', () => {
         .expect(401);
     } finally {
       await prisma.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('blocks ambiguous logins and registration without a unique active organization', async () => {
+    const original = await prisma.user.findFirstOrThrow({
+      where: { email: 'student@demo.local' },
+    });
+    const otherTenant = await prisma.tenant.create({
+      data: {
+        name: 'Auth isolation test',
+        domain: 'auth-isolation-e2e.local',
+        users: {
+          create: {
+            email: original.email,
+            fullName: 'Same email in another organization',
+            role: UserRole.student,
+            passwordHash: original.passwordHash,
+          },
+        },
+      },
+    });
+    const api = request(app.getHttpServer());
+    const credentials = { email: original.email, password: 'demo123' };
+
+    try {
+      await api.post(`/${API_PREFIX}/auth/login`).send(credentials).expect(401);
+      await api
+        .post(`/${API_PREFIX}/auth/register`)
+        .send({ email: 'auth-register-e2e@demo.local', password: 'example123' })
+        .expect(409);
+
+      await prisma.tenant.update({
+        where: { id: otherTenant.id },
+        data: { isActive: false },
+      });
+      await api.post(`/${API_PREFIX}/auth/login`).send(credentials).expect(201);
+    } finally {
+      await prisma.tenant.delete({ where: { id: otherTenant.id } });
     }
   });
 
@@ -1360,9 +2047,7 @@ describe('App (e2e)', () => {
         .set('Authorization', `Bearer ${localStudent.accessToken}`)
         .expect(404);
     } finally {
-      await prisma.discipline.deleteMany({
-        where: { tenantId: foreign.tenant.id },
-      });
+      await prisma.course.delete({ where: { id: foreign.course.id } });
       await prisma.tenant.delete({ where: { id: foreign.tenant.id } });
     }
   });

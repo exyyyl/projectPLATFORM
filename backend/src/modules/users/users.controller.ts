@@ -27,7 +27,7 @@ export class UsersController {
     description: 'Access token or user account is unavailable',
   })
   getProfile(@CurrentUser() user: JwtPayload) {
-    return this.usersService.findProfile(user.id, user.tenantId);
+    return this.usersService.findProfile(user.id, user.accountTenantId);
   }
 
   @Put('me')
@@ -43,6 +43,6 @@ export class UsersController {
     @CurrentUser() user: JwtPayload,
     @Body() dto: UpdateProfileDto,
   ) {
-    return this.usersService.updateProfile(user.id, user.tenantId, dto);
+    return this.usersService.updateProfile(user.id, user.accountTenantId, dto);
   }
 }

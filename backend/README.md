@@ -8,6 +8,8 @@ NestJS + Prisma + PostgreSQL + MinIO.
 [API_REFERENCE.md](./API_REFERENCE.md).
 Полная матрица routes и отметки `ready` / `TODO stub` — в
 [API_ROUTE_MATRIX.md](./API_ROUTE_MATRIX.md).
+Production environment, deployment, probes, backup и release checklist — в
+[OPERATIONS.md](./OPERATIONS.md).
 
 ## Быстрый старт
 
@@ -15,7 +17,7 @@ NestJS + Prisma + PostgreSQL + MinIO.
 cp .env.example .env
 npm install
 npx prisma migrate dev
-npm run start:dev
+npm run dev:watch
 ```
 
 - Health: http://localhost:3000/health
@@ -39,9 +41,10 @@ npm run start:dev
 | `chat`          | Чат по заданию                            |
 | `notifications` | Уведомления                               |
 | `files`         | MinIO, presigned URL                      |
-| `materials`     | Учебные материалы                         |
 | `news`          | Новости ВУЗа                              |
+| `audit`         | Tenant-scoped журнал действий admin       |
+| `superadmin`    | Короткоживущий tenant context             |
+| `workers`       | Автовыпуск материалов и cleanup MinIO     |
 
-Auth, глобальная защита и `/users/me` уже реализованы. Остальные предметные
-контроллеры постепенно заменяются с `TODO` на рабочие вертикальные срезы по
-[roadmap](./ROADMAP.md).
+В матрице маршрутов нет технических TODO-заглушек. Актуальный список следующих
+этапов и production-задач находится в [ROADMAP.md](./ROADMAP.md).

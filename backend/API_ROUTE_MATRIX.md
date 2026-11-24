@@ -1,6 +1,6 @@
 # Матрица маршрутов API
 
-Актуально на 2026-08-10. Это быстрый каталог для frontend. Поля запросов,
+Актуально на 2026-11-24. Это быстрый каталог для frontend. Поля запросов,
 примеры ответов и таблицы ошибок находятся в `API_REFERENCE.md` и Swagger.
 
 Обозначения:
@@ -9,14 +9,16 @@
   покрыты E2E, но отметка не означает отдельный тест на каждую строку таблицы;
 - **TODO stub** — route существует технически, но возвращает заглушку и не
   должен использоваться frontend;
-- `superadmin` проходит RBAC, но для admin CRUD до реализации tenant-context
-  работает в домашнем tenant.
+- `superadmin` без контекста видит глобальный список tenant, но tenant-scoped
+  API работает только в домашнем tenant; после выбора контекста — только в
+  выбранном активном tenant.
 
 ## Public и auth
 
 | Метод и route | Статус | Доступ / вход | Результат |
 | --- | --- | --- | --- |
-| `GET /health` | ready | public | `{status,timestamp}` |
+| `GET /health` | ready | public | liveness `{status,check,timestamp}` |
+| `GET /health/ready` | ready | public | readiness PostgreSQL; `200`/`503` |
 | `GET /api` | ready | public | служебный plain text |
 | `POST /api/auth/register` | ready | только гость; JSON | access JWT + refresh cookie |
 | `POST /api/auth/login` | ready | только гость; JSON | access JWT + refresh cookie |
@@ -32,16 +34,31 @@
 | `PUT /api/users/me` | ready | все авторизованные | обновлённый профиль |
 | `GET /api/academic/overview` | ready | все авторизованные | role-specific группы/дисциплины/курсы/tenant summary |
 
+## Superadmin: tenant-context
+
+| Метод и route | Статус | Вход | Результат |
+| --- | --- | --- | --- |
+| `GET /api/superadmin/tenants` | ready | superadmin | tenant со счётчиками |
+| `GET /api/superadmin/tenant-context` | ready | superadmin | текущий/home tenant и срок контекста |
+| `POST /api/superadmin/tenant-context` | ready | superadmin; `{tenantId}` | короткоживущий context access token |
+| `DELETE /api/superadmin/tenant-context` | ready | superadmin context token | отзыв контекста + базовый access token |
+
 ## Admin: пользователи
 
 | Метод и route | Статус | Вход | Результат |
 | --- | --- | --- | --- |
 | `GET /api/admin/users` | ready | admin; query page/limit/search/role/isActive | пагинированный список |
 | `POST /api/admin/users` | ready | admin; JSON | созданный пользователь |
-| `POST /api/admin/users/import` | TODO stub | admin | пока только TODO-message |
+| `POST /api/admin/users/import` | ready | admin; multipart CSV до 1 МБ/200 строк | атомарно созданные пользователи |
 | `GET /api/admin/users/:id` | ready | admin | пользователь tenant |
 | `PUT /api/admin/users/:id` | ready | admin; JSON | обновлённый пользователь |
 | `DELETE /api/admin/users/:id` | ready | admin | деактивированный пользователь |
+
+## Admin: аудит
+
+| Метод и route | Статус | Вход | Результат |
+| --- | --- | --- | --- |
+| `GET /api/admin/audit-logs` | ready | admin; query page/limit/action/entity/userId/from/to | успешные admin-изменения текущего tenant |
 
 ## Admin: группы
 
@@ -87,6 +104,11 @@
 | `POST /api/course-templates/:id/blocks` | ready | block JSON | созданный блок |
 | `PUT /api/course-templates/:id/blocks/:blockId` | ready | partial JSON | обновлённый блок |
 | `DELETE /api/course-templates/:id/blocks/:blockId` | ready | — | удалённый блок |
+| `GET /api/course-templates/:id/materials` | ready | — | ссылки и приватные файлы шаблона |
+| `POST /api/course-templates/:id/materials/links` | ready | link JSON | созданная ссылка шаблона |
+| `POST /api/course-templates/:id/materials/files` | ready | multipart `file`, metadata | приватный файл шаблона в MinIO |
+| `PUT /api/course-templates/:id/materials/:materialId` | ready | partial metadata | обновлённый материал шаблона |
+| `DELETE /api/course-templates/:id/materials/:materialId` | ready | — | удалённая запись материала шаблона |
 | `GET /api/course-templates/:id/assignments` | ready | — | задания шаблона |
 | `POST /api/course-templates/:id/assignments` | ready | assignment template JSON | созданное задание шаблона |
 | `PUT /api/course-templates/:id/assignments/:assignmentId` | ready | partial JSON | обновлённое задание |
@@ -110,8 +132,11 @@
 | `POST /api/courses/:id/groups` | ready | teacher-владелец/admin; IDs | подключённые назначения |
 | `DELETE /api/courses/:id/groups/:courseGroupId` | ready | teacher-владелец/admin | отключённая группа |
 | `GET /api/courses/:id/groups/:courseGroupId/progress` | ready | teacher-владелец/admin | прогресс студентов |
+| `GET /api/courses/:id/progress` | ready | student своей группы | личный прогресс с деталями заданий |
 | `POST /api/courses/:id/materials` | ready | teacher-владелец/admin; JSON metadata | созданный материал и releases |
+| `POST /api/courses/:id/materials/files` | ready | teacher-владелец/admin; multipart | приватный MinIO-файл и releases |
 | `PUT /api/courses/:id/materials/:materialId` | ready | teacher-владелец/admin; JSON | обновлённый материал |
+| `DELETE /api/courses/:id/materials/:materialId` | ready | teacher-владелец/admin | удалённые metadata; MinIO cleanup после проверки ссылок |
 | `PUT /api/courses/:id/materials/:materialId/groups/:courseGroupId/release` | ready | teacher-владелец/admin; action JSON | групповой выпуск |
 
 ## Задания запуска
@@ -132,7 +157,14 @@
 | --- | --- | --- | --- |
 | `POST /api/assignments/:assignmentId/submissions` | ready | student; multipart `files[]`, `studentComment` | новая попытка и метаданные файлов |
 | `GET /api/assignments/:assignmentId/submissions` | ready | teacher-владелец/admin | попытки студентов с файлами и оценками |
+| `GET /api/assignments/:assignmentId/submissions/me` | ready | student | собственные попытки с файлами и оценками |
+| `PUT /api/submissions/:id/grade` | ready | teacher-владелец/admin; score либо result | созданная/исправленная оценка и уведомление |
+| `GET /api/submissions/:id/grade/history` | ready | владелец сдачи/teacher/admin | неизменяемые ревизии оценки |
+| `GET /api/assignments/:assignmentId/chat` | ready | участник опубликованного задания/teacher/admin | до 500 сообщений |
+| `POST /api/assignments/:assignmentId/chat` | ready | участник опубликованного задания/teacher/admin | неизменяемое сообщение и уведомления |
 | `GET /api/files/:id/download` | ready | владелец сдачи, teacher-владелец курса, admin | presigned URL на приватный объект MinIO |
+| `GET /api/files/materials/:id/download` | ready | доступ к опубликованному материалу/управлению курсом | presigned URL файла курса |
+| `GET /api/files/template-materials/:id/download` | ready | владелец шаблона/admin | presigned URL файла шаблона |
 
 ## Новости и уведомления
 
@@ -150,13 +182,6 @@
 | `GET /api/notifications` | ready | текущий пользователь | до 100 уведомлений + unreadCount |
 | `PATCH /api/notifications/:id/read` | ready | владелец уведомления | прочитанное уведомление |
 
-## Существующие заглушки — frontend не подключать
+## Существующие заглушки
 
-| Метод и route | Статус | Задуманная роль |
-| --- | --- | --- |
-| `POST /api/admin/users/import` | TODO stub | admin |
-| `POST /api/submissions/:id/grade` | TODO stub | teacher/admin |
-| `GET /api/assignments/:assignmentId/chat` | TODO stub | доступ к заданию |
-| `POST /api/assignments/:assignmentId/chat` | TODO stub | доступ к заданию |
-| `GET /api/materials` | TODO stub | авторизованный |
-| `POST /api/materials` | TODO stub | авторизованный |
+Технических `TODO`-маршрутов в текущей матрице нет.

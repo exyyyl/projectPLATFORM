@@ -33,7 +33,11 @@ export class UpdateNewsDto {
   @MaxLength(500)
   excerpt?: string | null;
 
-  @ApiPropertyOptional({ maxLength: 100000 })
+  @ApiPropertyOptional({
+    description:
+      'Markdown rendered safely by the client. Raw HTML and dangerous URL schemes are rejected.',
+    maxLength: 100000,
+  })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )

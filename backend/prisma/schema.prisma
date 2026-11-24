@@ -74,6 +74,14 @@ enum NewsStatus {
   published
 }
 
+enum FileCleanupStatus {
+  pending
+  processing
+  completed
+  cancelled
+  failed
+}
+
 // --- Multi-tenant core ---
 
 model Tenant {
@@ -84,11 +92,13 @@ model Tenant {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  users           User[]
-  groups          Group[]
-  disciplines     Discipline[]
-  courseTemplates CourseTemplate[]
-  news            News[]
+  users                 User[]
+  groups                Group[]
+  disciplines           Discipline[]
+  courseTemplates       CourseTemplate[]
+  news                  News[]
+  auditLogs             AuditLog[]
+  tenantContextSessions TenantContextSession[]
 
   @@map("tenants")
 }
@@ -111,14 +121,17 @@ model User {
   taughtCourses              Course[]                   @relation("CourseTeacher")
   ownedCourseTemplates       CourseTemplate[]           @relation("CourseTemplateOwner")
   createdTemplateAssignments CourseTemplateAssignment[] @relation("TemplateAssignmentCreator")
+  uploadedTemplateMaterials  CourseTemplateMaterial[]   @relation("TemplateMaterialUploader")
   submissions                Submission[]
   gradedSubmissions          Grade[]                    @relation("GradeGrader")
+  gradeRevisions             GradeRevision[]            @relation("GradeRevisionGrader")
   chatMessages               ChatMessage[]
   notifications              Notification[]
   uploadedMaterials          Material[]                 @relation("MaterialUploader")
   createdNews                News[]                     @relation("NewsAuthor")
   hiddenCourses              HiddenCourse[]
   auditLogs                  AuditLog[]
+  tenantContextSessions      TenantContextSession[]
   refreshTokens              RefreshToken[]
 
   @@unique([tenantId, email])
@@ -136,6 +149,22 @@ model RefreshToken {
 
   @@index([userId])
   @@map("refresh_tokens")
+}
+
+model TenantContextSession {
+  id           String    @id @default(uuid())
+  superadminId Int       @map("superadmin_id")
+  tenantId     Int       @map("tenant_id")
+  expiresAt    DateTime  @map("expires_at")
+  revokedAt    DateTime? @map("revoked_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  superadmin User   @relation(fields: [superadminId], references: [id], onDelete: Cascade)
+  tenant     Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([superadminId, revokedAt, expiresAt])
+  @@index([tenantId, expiresAt])
+  @@map("tenant_context_sessions")
 }
 
 // --- Организационная структура ---
@@ -242,6 +271,7 @@ model CourseTemplate {
   discipline  Discipline                 @relation(fields: [disciplineId], references: [id], onDelete: Restrict)
   owner       User                       @relation("CourseTemplateOwner", fields: [ownerId], references: [id], onDelete: Restrict)
   blocks      CourseTemplateBlock[]
+  materials   CourseTemplateMaterial[]
   assignments CourseTemplateAssignment[]
   runs        Course[]
 
@@ -258,10 +288,36 @@ model CourseTemplateBlock {
   content    Json   @default("{}")
 
   template    CourseTemplate             @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  materials   CourseTemplateMaterial[]
   assignments CourseTemplateAssignment[]
 
   @@index([templateId, orderIndex])
   @@map("course_template_blocks")
+}
+
+model CourseTemplateMaterial {
+  id                  Int          @id @default(autoincrement())
+  templateId          Int          @map("template_id")
+  blockId             Int?         @map("block_id")
+  title               String
+  type                MaterialType
+  url                 String?
+  filePath            String?      @map("file_path")
+  originalName        String?      @map("original_name")
+  mimeType            String?      @map("mime_type")
+  sizeBytes           Int?         @map("size_bytes")
+  checksumSha256      String?      @map("checksum_sha256")
+  uploadedBy          Int          @map("uploaded_by")
+  availableOffsetDays Int?         @map("available_offset_days")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+
+  template CourseTemplate       @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  block    CourseTemplateBlock? @relation(fields: [blockId], references: [id], onDelete: SetNull)
+  uploader User                 @relation("TemplateMaterialUploader", fields: [uploadedBy], references: [id], onDelete: Restrict)
+
+  @@index([templateId, blockId])
+  @@map("course_template_materials")
 }
 
 model CourseTemplateAssignment {
@@ -292,24 +348,26 @@ model CourseTemplateAssignment {
 }
 
 model Course {
-  id              Int          @id @default(autoincrement())
-  templateId      Int?         @map("template_id")
-  disciplineId    Int          @map("discipline_id")
-  teacherId       Int          @map("teacher_id")
-  title           String
-  description     String       @default("")
-  status          CourseStatus @default(draft)
-  academicYear    String?      @map("academic_year")
-  semester        Int?
-  startsAt        DateTime?    @map("starts_at")
-  endsAt          DateTime?    @map("ends_at")
-  archivedAt      DateTime?    @map("archived_at")
-  templateVersion Int?         @map("template_version")
-  createdAt       DateTime     @default(now()) @map("created_at")
-  updatedAt       DateTime     @updatedAt @map("updated_at")
+  id                     Int          @id @default(autoincrement())
+  templateId             Int?         @map("template_id")
+  disciplineId           Int          @map("discipline_id")
+  teacherId              Int          @map("teacher_id")
+  title                  String
+  description            String       @default("")
+  status                 CourseStatus @default(draft)
+  academicYear           String?      @map("academic_year")
+  semester               Int?
+  startsAt               DateTime?    @map("starts_at")
+  endsAt                 DateTime?    @map("ends_at")
+  archivedAt             DateTime?    @map("archived_at")
+  disciplineNameSnapshot String?      @map("discipline_name_snapshot")
+  teacherNameSnapshot    String?      @map("teacher_name_snapshot")
+  templateVersion        Int?         @map("template_version")
+  createdAt              DateTime     @default(now()) @map("created_at")
+  updatedAt              DateTime     @updatedAt @map("updated_at")
 
   template     CourseTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
-  discipline   Discipline      @relation(fields: [disciplineId], references: [id], onDelete: Cascade)
+  discipline   Discipline      @relation(fields: [disciplineId], references: [id], onDelete: Restrict)
   teacher      User            @relation("CourseTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
   courseGroups CourseGroup[]
   blocks       CourseBlock[]
@@ -325,10 +383,12 @@ model CourseGroup {
   id                   Int      @id @default(autoincrement())
   courseId             Int      @map("course_id")
   teachingAssignmentId Int      @map("teaching_assignment_id")
+  groupNameSnapshot    String?  @map("group_name_snapshot")
+  teacherNameSnapshot  String?  @map("teacher_name_snapshot")
   createdAt            DateTime @default(now()) @map("created_at")
 
   course             Course             @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  teachingAssignment TeachingAssignment @relation(fields: [teachingAssignmentId], references: [id], onDelete: Cascade)
+  teachingAssignment TeachingAssignment @relation(fields: [teachingAssignmentId], references: [id], onDelete: Restrict)
   materialReleases   MaterialRelease[]
 
   @@unique([courseId, teachingAssignmentId])
@@ -358,6 +418,10 @@ model Material {
   type               MaterialType
   url                String?
   filePath           String?      @map("file_path")
+  originalName       String?      @map("original_name")
+  mimeType           String?      @map("mime_type")
+  sizeBytes          Int?         @map("size_bytes")
+  checksumSha256     String?      @map("checksum_sha256")
   uploadedBy         Int          @map("uploaded_by")
   defaultAvailableAt DateTime?    @map("default_available_at")
   createdAt          DateTime     @default(now()) @map("created_at")
@@ -427,10 +491,11 @@ model Submission {
   attemptNumber  Int      @map("attempt_number")
   studentComment String?  @map("student_comment")
 
-  assignment Assignment       @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
-  student    User             @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  files      SubmissionFile[]
-  grade      Grade?
+  assignment     Assignment       @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  student        User             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  files          SubmissionFile[]
+  grade          Grade?
+  gradeRevisions GradeRevision[]
 
   @@unique([assignmentId, studentId, attemptNumber])
   @@map("submissions")
@@ -449,19 +514,58 @@ model SubmissionFile {
   @@map("submission_files")
 }
 
-model Grade {
-  id           Int          @id @default(autoincrement())
-  submissionId Int          @unique @map("submission_id")
-  graderId     Int          @map("grader_id")
-  result       GradeResult?
-  score        Decimal?     @db.Decimal(5, 2)
-  comment      String?
-  gradedAt     DateTime     @default(now()) @map("graded_at")
+model FileCleanupTask {
+  id            Int               @id @default(autoincrement())
+  filePath      String            @unique @map("file_path")
+  status        FileCleanupStatus @default(pending)
+  attempts      Int               @default(0)
+  deleteAfter   DateTime          @map("delete_after")
+  processingAt  DateTime?         @map("processing_at")
+  lastAttemptAt DateTime?         @map("last_attempt_at")
+  lastError     String?           @map("last_error")
+  completedAt   DateTime?         @map("completed_at")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
 
-  submission Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
-  grader     User       @relation("GradeGrader", fields: [graderId], references: [id], onDelete: Restrict)
+  @@index([status, deleteAfter])
+  @@map("file_cleanup_tasks")
+}
+
+model Grade {
+  id              Int          @id @default(autoincrement())
+  submissionId    Int          @unique @map("submission_id")
+  graderId        Int          @map("grader_id")
+  result          GradeResult?
+  score           Decimal?     @db.Decimal(12, 2)
+  comment         String?
+  gradedAt        DateTime     @default(now()) @map("graded_at")
+  currentRevision Int          @default(1) @map("current_revision")
+
+  submission Submission      @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  grader     User            @relation("GradeGrader", fields: [graderId], references: [id], onDelete: Restrict)
+  revisions  GradeRevision[]
 
   @@map("grades")
+}
+
+model GradeRevision {
+  id           Int          @id @default(autoincrement())
+  gradeId      Int          @map("grade_id")
+  submissionId Int          @map("submission_id")
+  revision     Int
+  graderId     Int          @map("grader_id")
+  result       GradeResult?
+  score        Decimal?     @db.Decimal(12, 2)
+  comment      String?
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  grade      Grade      @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  submission Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  grader     User       @relation("GradeRevisionGrader", fields: [graderId], references: [id], onDelete: Restrict)
+
+  @@unique([gradeId, revision])
+  @@index([submissionId, createdAt])
+  @@map("grade_revisions")
 }
 
 model ChatMessage {
@@ -530,15 +634,19 @@ model HiddenCourse {
 
 model AuditLog {
   id        Int      @id @default(autoincrement())
+  tenantId  Int?     @map("tenant_id")
   userId    Int?     @map("user_id")
   action    String
   entity    String
   entityId  Int?     @map("entity_id")
   ip        String?
+  metadata  Json?
   createdAt DateTime @default(now()) @map("created_at")
 
-  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
 
+  @@index([tenantId, createdAt])
   @@index([entity, entityId])
   @@map("audit_logs")
 }

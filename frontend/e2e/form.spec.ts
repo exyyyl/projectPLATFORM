@@ -1,8 +1,8 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 test.describe('Sample Form', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/demo')
   })
 
   test('shows validation errors on empty submit', async ({ page }) => {

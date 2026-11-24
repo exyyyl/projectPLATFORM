@@ -29,7 +29,8 @@ export class CreateNewsDto {
   excerpt?: string;
 
   @ApiProperty({
-    description: 'Raw Markdown. HTML rendering is performed by the client.',
+    description:
+      'Markdown rendered safely by the client. Raw HTML and dangerous URL schemes are rejected.',
     maxLength: 100000,
   })
   @Transform(({ value }: { value: unknown }) =>

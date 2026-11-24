@@ -11,6 +11,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUrl,
   Matches,
   Max,
   MaxLength,
@@ -58,6 +59,90 @@ export class CreateCourseTemplateDto {
   @IsString()
   @MaxLength(2000)
   description?: string;
+}
+
+export class CreateTemplateLinkMaterialDto {
+  @ApiProperty({ minLength: 2, maxLength: 200 })
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title!: string;
+
+  @ApiProperty()
+  @IsUrl({ require_protocol: true })
+  @MaxLength(2000)
+  url!: string;
+
+  @ApiPropertyOptional()
+  @Type(() => Number)
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  blockId?: number;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 3660 })
+  @Type(() => Number)
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(3660)
+  availableOffsetDays?: number;
+}
+
+export class UploadTemplateMaterialDto {
+  @ApiProperty({ minLength: 2, maxLength: 200 })
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title!: string;
+
+  @ApiPropertyOptional()
+  @Type(() => Number)
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  blockId?: number;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 3660 })
+  @Type(() => Number)
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(3660)
+  availableOffsetDays?: number;
+}
+
+export class UpdateTemplateMaterialDto {
+  @ApiPropertyOptional({ minLength: 2, maxLength: 200 })
+  @Transform(trim)
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title?: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsUrl({ require_protocol: true })
+  @MaxLength(2000)
+  url?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Type(() => Number)
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  blockId?: number | null;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 3660, nullable: true })
+  @Type(() => Number)
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(3660)
+  availableOffsetDays?: number | null;
 }
 
 export class UpdateCourseTemplateDto {

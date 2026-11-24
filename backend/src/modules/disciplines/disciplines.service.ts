@@ -170,6 +170,7 @@ export class DisciplinesService {
     tenantId: number,
   ) {
     await this.findTenantDiscipline(disciplineId, tenantId);
+    await this.ensureAssignmentsNotUsedByCourses({ disciplineId, teacherId });
     const [, relation] = await this.prisma.$transaction([
       this.prisma.teachingAssignment.deleteMany({
         where: { disciplineId, teacherId },
@@ -200,6 +201,7 @@ export class DisciplinesService {
 
   async removeGroup(disciplineId: number, groupId: number, tenantId: number) {
     await this.findTenantDiscipline(disciplineId, tenantId);
+    await this.ensureAssignmentsNotUsedByCourses({ disciplineId, groupId });
     const [, relation] = await this.prisma.$transaction([
       this.prisma.teachingAssignment.deleteMany({
         where: { disciplineId, groupId },
@@ -291,6 +293,7 @@ export class DisciplinesService {
     if (!assignment) {
       throw new NotFoundException('Teaching assignment not found');
     }
+    await this.ensureAssignmentsNotUsedByCourses({ id: assignmentId });
 
     await this.prisma.teachingAssignment.delete({
       where: { id: assignmentId },
@@ -310,6 +313,19 @@ export class DisciplinesService {
     if (count !== teacherIds.length) {
       throw new BadRequestException(
         'Every teacher must be active, have the teacher role and belong to this tenant',
+      );
+    }
+  }
+
+  private async ensureAssignmentsNotUsedByCourses(
+    where: Prisma.TeachingAssignmentWhereInput,
+  ) {
+    const count = await this.prisma.courseGroup.count({
+      where: { teachingAssignment: where },
+    });
+    if (count > 0) {
+      throw new ConflictException(
+        'Teaching assignment is used by a course run and must be preserved for history',
       );
     }
   }

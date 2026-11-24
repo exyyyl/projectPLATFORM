@@ -7,6 +7,8 @@ export interface TokenPayload {
   email: string;
   role: UserRole;
   tenantId: number;
+  accountTenantId?: number;
+  tenantContextId?: string;
   tokenType: TokenType;
   jti: string;
 }

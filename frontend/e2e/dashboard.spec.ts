@@ -1,8 +1,8 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
-test.describe('Dashboard', () => {
+test.describe('Component demo', () => {
   test('renders all four demo cards', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/demo')
 
     await expect(page.getByText('React Hook Form + Zod')).toBeVisible()
     await expect(page.getByText('TanStack Table')).toBeVisible()
@@ -11,7 +11,7 @@ test.describe('Dashboard', () => {
   })
 
   test('table shows sample data', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/demo')
 
     await expect(page.getByText('Анна')).toBeVisible()
     await expect(page.getByText('anna@example.com')).toBeVisible()
@@ -20,7 +20,7 @@ test.describe('Dashboard', () => {
   })
 
   test('rich text editor is interactive', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/demo')
 
     const editor = page.locator('.tiptap')
     await editor.click()
@@ -31,7 +31,7 @@ test.describe('Dashboard', () => {
   })
 
   test('skip nav link exists for accessibility', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/demo')
 
     const skipLink = page.getByText('Перейти к содержимому')
     await expect(skipLink).toBeAttached()
