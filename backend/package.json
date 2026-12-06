@@ -95,7 +95,7 @@
     "brace-expansion@1": "1.1.22",
     "cross-spawn@7": "7.1.2",
     "fast-uri": "3.1.9",
-    "glob@>=9 <14.0.2": "14.0.6",
+    "glob": "14.0.6",
     "proxy-addr": "2.0.8",
     "qs": "6.17.1",
     "test-exclude": { "minimatch": "11.0.9" }
