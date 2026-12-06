@@ -1,4 +1,13 @@
 services:
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   postgres:
     image: postgres:15-alpine
     container_name: platform-postgres
@@ -57,9 +66,12 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: dev
     container_name: platform-backend
     restart: unless-stopped
     depends_on:
+      redis:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       minio:
@@ -69,16 +81,48 @@ services:
       CHOKIDAR_USEPOLLING: "true"
       WATCHPACK_POLLING: "true"
       PORT: 3000
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_RATE_LIMIT_PREFIX: ${REDIS_RATE_LIMIT_PREFIX:-platform}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
+      SWAGGER_USERNAME: ${SWAGGER_USERNAME:-}
+      SWAGGER_PASSWORD: ${SWAGGER_PASSWORD:-}
       DATABASE_URL: postgresql://${POSTGRES_USER:-platform}:${POSTGRES_PASSWORD:-platform}@postgres:5432/${POSTGRES_DB:-platform}?schema=public
       MINIO_ENDPOINT: minio
       MINIO_PORT: 9000
       MINIO_USE_SSL: "false"
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-localhost}
+      MINIO_PUBLIC_PORT: ${MINIO_PUBLIC_PORT:-9000}
+      MINIO_PUBLIC_USE_SSL: ${MINIO_PUBLIC_USE_SSL:-false}
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
       MINIO_BUCKET: ${MINIO_BUCKET:-uploads}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      MINIO_PRESIGNED_TTL_SEC: ${MINIO_PRESIGNED_TTL_SEC:-300}
+      UPLOAD_HARD_MAX_FILE_SIZE_BYTES: ${UPLOAD_HARD_MAX_FILE_SIZE_BYTES:-26214400}
+      UPLOAD_HARD_MAX_TOTAL_SIZE_BYTES: ${UPLOAD_HARD_MAX_TOTAL_SIZE_BYTES:-104857600}
+      UPLOAD_HARD_MAX_FILES: ${UPLOAD_HARD_MAX_FILES:-5}
+      MATERIAL_HARD_MAX_FILE_SIZE_BYTES: ${MATERIAL_HARD_MAX_FILE_SIZE_BYTES:-26214400}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev-jwt-secret-change-in-production}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-dev-jwt-refresh-secret-change-in-production}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
+      SUPERADMIN_CONTEXT_TTL_SECONDS: ${SUPERADMIN_CONTEXT_TTL_SECONDS:-900}
+      MATERIAL_RELEASE_WORKER_ENABLED: ${MATERIAL_RELEASE_WORKER_ENABLED:-true}
+      MATERIAL_RELEASE_WORKER_INTERVAL_MS: ${MATERIAL_RELEASE_WORKER_INTERVAL_MS:-30000}
+      FILE_CLEANUP_WORKER_ENABLED: ${FILE_CLEANUP_WORKER_ENABLED:-true}
+      FILE_CLEANUP_WORKER_INTERVAL_MS: ${FILE_CLEANUP_WORKER_INTERVAL_MS:-60000}
+      FILE_CLEANUP_GRACE_SECONDS: ${FILE_CLEANUP_GRACE_SECONDS:-86400}
+      FILE_CLEANUP_RETRY_SECONDS: ${FILE_CLEANUP_RETRY_SECONDS:-60}
+      FILE_CLEANUP_PROCESSING_TIMEOUT_SECONDS: ${FILE_CLEANUP_PROCESSING_TIMEOUT_SECONDS:-600}
     ports:
       - "${BACKEND_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     volumes:
       - ./backend:/app
       - /app/node_modules
@@ -87,10 +131,12 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      target: dev
     container_name: platform-frontend
     restart: unless-stopped
     environment:
       VITE_API_URL: ${VITE_API_URL:-/api}
+      API_PROXY_TARGET: http://backend:3000
       CHOKIDAR_USEPOLLING: "true"
       WATCHPACK_POLLING: "true"
     ports:

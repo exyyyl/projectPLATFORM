@@ -36,5 +36,16 @@ frontend/.vite/
 coverage/
 .nyc_output/
 
+# Playwright
+frontend/playwright-report/
+frontend/test-results/
+
 # Docker volumes (local data)
 .docker-data/
+
+# Local archives
+/backend.zip
+
+# Private local project notes (never commit)
+/backend/LOCAL_SECURITY_GUIDE.md
+/backend/LOCAL_LIMITS.md

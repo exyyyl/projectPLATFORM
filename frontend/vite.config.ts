@@ -1,7 +1,10 @@
+/// <reference types="vitest/config" />
 import path from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+
+const apiTarget = process.env.API_PROXY_TARGET ?? 'http://localhost:3000'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -17,11 +20,21 @@ export default defineConfig({
       usePolling: true,
     },
     proxy: {
-      '/api': {
-        target: 'http://localhost:3000',
+      '/health': {
+        target: apiTarget,
         changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/api/, ''),
+      },
+      '/api': {
+        target: apiTarget,
+        changeOrigin: true,
       },
     },
+  },
+  test: {
+    environment: 'jsdom',
+    setupFiles: ['./src/test/setup.ts'],
+    globals: true,
+    css: false,
+    exclude: ['e2e/**', 'node_modules/**'],
   },
 })
